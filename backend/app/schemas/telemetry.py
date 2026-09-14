@@ -128,6 +128,60 @@ class MissionSummary(BaseModel):
     started_at: datetime
     completed_at: Optional[datetime]
 
+class RoverSimulatorWaypoint(BaseModel):
+    id: str
+    lat: float
+    lon: float
+    desc: str
+
+class RoverSimulatorGps(BaseModel):
+    latitude: float
+    longitude: float
+    altitude: float
+    fix: str
+    satellites: int
+
+class RoverSimulatorHardware(BaseModel):
+    linear_vel: float
+    angular_vel: float
+    heading_deg: float
+    actuator_position: str  # TOP, MOVING_DOWN, BOTTOM, MOVING_UP
+    probe_depth_cm: float
+    top_limit: bool
+    bottom_limit: bool
+    estop: bool
+    battery_soc: float
+    motor_current_ma: int
+    actuator_current_ma: int
+    wifi_rssi_dbm: int
+
+class RoverSimulatorLogEntry(BaseModel):
+    time: str
+    message: str
+    level: str
+    state: str
+
+class RoverSimulatorStatusResponse(BaseModel):
+    """
+    Canonical rover simulator status contract shared with the frontend
+    (frontend/src/types/telemetry.ts -> RoverSimulatorStatus).
+
+    E-stop is represented exclusively by rover_state == "EMERGENCY_STOP" and
+    hardware.estop (both derived from the same authoritative hardware flag);
+    there is intentionally no separate is_estop/step_index/actuator block.
+    """
+    model_config = ConfigDict(from_attributes=True)
+
+    rover_state: str
+    mission_id: str
+    current_waypoint: RoverSimulatorWaypoint
+    waypoint_index: int
+    total_waypoints: int
+    gps: RoverSimulatorGps
+    hardware: RoverSimulatorHardware
+    latest_telemetry: Optional[SoilTelemetryBase] = None
+    logs: List[RoverSimulatorLogEntry] = Field(default_factory=list)
+
 class PlantationSummaryResponse(BaseModel):
     total_samples: int
     total_missions: int

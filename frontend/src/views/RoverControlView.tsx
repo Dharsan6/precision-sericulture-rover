@@ -125,7 +125,7 @@ export const RoverControlView: React.FC = () => {
         <div className="flex items-center space-x-3">
           <button
             onClick={handleStep}
-            disabled={isExecuting || status?.is_estop}
+            disabled={isExecuting || (status?.hardware.estop ?? false)}
             className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-slate-950 font-bold text-sm shadow-lg shadow-emerald-950/40 flex items-center space-x-2 transition-all"
           >
             <Play className="w-4 h-4 fill-current" />
@@ -153,7 +153,7 @@ export const RoverControlView: React.FC = () => {
       </div>
 
       {/* Emergency Stop Alert Banner */}
-      {status?.is_estop && (
+      {status?.hardware.estop && (
         <div className="p-4 rounded-xl bg-rose-500/10 border-2 border-rose-500/40 text-rose-300 flex items-center justify-between animate-pulse">
           <div className="flex items-center space-x-3">
             <AlertTriangle className="w-6 h-6 text-rose-400" />
@@ -251,14 +251,14 @@ export const RoverControlView: React.FC = () => {
                 <div className="flex justify-between"><span>Speed PWM Resolution:</span><strong className="text-slate-200">90 (8-bit)</strong></div>
                 <div className="flex justify-between">
                   <span>NC Top Limit Switch:</span>
-                  <strong className={status?.actuator.top_limit_switch ? 'text-emerald-400' : 'text-slate-500'}>
-                    Pin 19 ({status?.actuator.top_limit_switch ? 'TRIGGERED' : 'OPEN'})
+                  <strong className={status?.hardware.top_limit ? 'text-emerald-400' : 'text-slate-500'}>
+                    Pin 19 ({status?.hardware.top_limit ? 'TRIGGERED' : 'OPEN'})
                   </strong>
                 </div>
                 <div className="flex justify-between">
                   <span>NC Bottom Limit Switch:</span>
-                  <strong className={status?.actuator.bottom_limit_switch ? 'text-emerald-400' : 'text-slate-500'}>
-                    Pin 18 ({status?.actuator.bottom_limit_switch ? 'TRIGGERED' : 'OPEN'})
+                  <strong className={status?.hardware.bottom_limit ? 'text-emerald-400' : 'text-slate-500'}>
+                    Pin 18 ({status?.hardware.bottom_limit ? 'TRIGGERED' : 'OPEN'})
                   </strong>
                 </div>
               </div>

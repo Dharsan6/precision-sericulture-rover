@@ -6,16 +6,16 @@ from backend.app.services.state_machine import RoverStateMachine
 from backend.app.database.connection import get_db
 from backend.app.database.models import SoilObservationModel, SoilAnalysisModel, MissionModel
 from backend.app.services.agronomy_service import agronomy_engine
-from backend.app.schemas.telemetry import SoilTelemetryBase
+from backend.app.schemas.telemetry import SoilTelemetryBase, RoverSimulatorStatusResponse
 
 router = APIRouter(prefix="/api/simulator", tags=["Simulator Control"])
 sim_instance = RoverStateMachine(stabilization_seconds=0)
 
-@router.get("/status")
+@router.get("/status", response_model=RoverSimulatorStatusResponse)
 def get_simulator_status():
     return sim_instance.get_status()
 
-@router.post("/step")
+@router.post("/step", response_model=RoverSimulatorStatusResponse)
 def step_simulator(db: Session = Depends(get_db)):
     status = sim_instance.step()
     

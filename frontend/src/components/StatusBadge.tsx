@@ -14,7 +14,7 @@ export const StatusBadge: React.FC<StatusBadgeProps> = ({ status }) => {
     if (s === 'DEPLOYMENT') return 'bg-amber-500/10 text-amber-400 border-amber-500/30';
     if (s === 'INTERROGATION') return 'bg-purple-500/10 text-purple-400 border-purple-500/30';
     if (s === 'RETRACTION') return 'bg-indigo-500/10 text-indigo-400 border-indigo-500/30';
-    if (s === 'E_STOP') return 'bg-rose-500/20 text-rose-400 border-rose-500/50 animate-pulse';
+    if (s === 'EMERGENCY_STOP' || s === 'E_STOP') return 'bg-rose-500/20 text-rose-400 border-rose-500/50 animate-pulse';
 
     // Agronomy & Health States
     if (s === 'OPTIMAL' || s === 'SUFFICIENT' || s === 'NORMAL' || s === 'ONLINE') {

@@ -1,3 +1,10 @@
+export type RoverState =
+  | 'TRANSIT'
+  | 'DEPLOYMENT'
+  | 'INTERROGATION'
+  | 'RETRACTION'
+  | 'EMERGENCY_STOP';
+
 export interface SoilObservation {
   id?: number;
   sample_id: string;
@@ -12,7 +19,7 @@ export interface SoilObservation {
   nitrogen: number;
   phosphorus: number;
   potassium: number;
-  rover_state: 'TRANSIT' | 'DEPLOYMENT' | 'INTERROGATION' | 'RETRACTION' | 'E_STOP';
+  rover_state: RoverState | string;
   is_valid: boolean;
   created_at?: string;
 }
@@ -84,24 +91,53 @@ export interface PlantationSummary {
   system_status: string;
 }
 
+/**
+ * Canonical rover simulator status contract.
+ *
+ * Mirrors backend/app/schemas/telemetry.py -> RoverSimulatorStatusResponse
+ * (GET/POST /api/simulator/status|step). E-stop is represented exclusively by
+ * rover_state === 'EMERGENCY_STOP' and hardware.estop — there is no separate
+ * is_estop flag and no step_index (the state machine exposes no step counter).
+ * Actuator/limit-switch data lives in `hardware` exactly as the simulator's
+ * HAL (MockRover.get_hardware_status) produces it.
+ */
 export interface RoverSimulatorStatus {
-  step_index: number;
-  rover_state: string;
+  rover_state: RoverState | string;
+  mission_id: string;
   current_waypoint: {
     id: string;
-    latitude: number;
-    longitude: number;
+    lat: number;
+    lon: number;
+    desc: string;
   };
+  waypoint_index: number;
+  total_waypoints: number;
   gps: {
     latitude: number;
     longitude: number;
     altitude: number;
+    fix: string;
+    satellites: number;
   };
-  actuator: {
-    speed_pwm: number;
-    top_limit_switch: boolean;
-    bottom_limit_switch: boolean;
+  hardware: {
+    linear_vel: number;
+    angular_vel: number;
+    heading_deg: number;
+    actuator_position: string;
+    probe_depth_cm: number;
+    top_limit: boolean;
+    bottom_limit: boolean;
+    estop: boolean;
+    battery_soc: number;
+    motor_current_ma: number;
+    actuator_current_ma: number;
+    wifi_rssi_dbm: number;
   };
   latest_telemetry?: SoilObservation;
-  is_estop: boolean;
+  logs: Array<{
+    time: string;
+    message: string;
+    level: string;
+    state: string;
+  }>;
 }

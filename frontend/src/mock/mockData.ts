@@ -200,24 +200,50 @@ export const MOCK_PRESCRIPTIONS: FertilizerPrescriptionZone[] = [
   }
 ];
 
+/**
+ * Canonical simulator status mock — mirrors the backend contract
+ * (RoverSimulatorStatusResponse). E-stop is rover_state 'EMERGENCY_STOP'
+ * + hardware.estop; there is no step_index or separate actuator block.
+ */
 export const MOCK_ROVER_STATUS: RoverSimulatorStatus = {
-  step_index: 3,
   rover_state: 'INTERROGATION',
+  mission_id: 'M001',
   current_waypoint: {
-    id: 'WP-04',
-    latitude: BASE_LAT,
-    longitude: BASE_LON
+    id: 'WP_CE03',
+    lat: BASE_LAT,
+    lon: BASE_LON,
+    desc: 'Zone F: High-Yield Benchmark Sector'
   },
+  waypoint_index: 2,
+  total_waypoints: 8,
   gps: {
     latitude: BASE_LAT,
     longitude: BASE_LON,
-    altitude: 284.5
+    altitude: 320.0,
+    fix: '3D_FIX (RTK-FIXED)',
+    satellites: 14
   },
-  actuator: {
-    speed_pwm: 90,
-    top_limit_switch: false,
-    bottom_limit_switch: true
+  hardware: {
+    linear_vel: 0,
+    angular_vel: 0,
+    heading_deg: 45.0,
+    actuator_position: 'BOTTOM',
+    probe_depth_cm: 15.0,
+    top_limit: false,
+    bottom_limit: true,
+    estop: false,
+    battery_soc: 97.6,
+    motor_current_ma: 120,
+    actuator_current_ma: 380,
+    wifi_rssi_dbm: -58
   },
   latest_telemetry: MOCK_SAMPLES[0],
-  is_estop: false
+  logs: [
+    {
+      time: new Date().toLocaleTimeString('en-GB'),
+      message: 'ZTS-3002 Interrogation Complete for [S_ROV_0001].',
+      level: 'INFO',
+      state: 'INTERROGATION'
+    }
+  ]
 };

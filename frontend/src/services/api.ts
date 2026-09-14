@@ -152,17 +152,24 @@ export const apiService = {
     ];
     const currentIndex = states.indexOf(mockRoverState.rover_state as any);
     const nextState = states[(currentIndex + 1) % states.length];
-    
+
+    // Offline fallback simulation follows the canonical contract: the probe is
+    // up in TRANSIT/DEPLOYMENT and down from INTERROGATION onward.
+    const probeDown = nextState === 'INTERROGATION' || nextState === 'RETRACTION';
     mockRoverState = {
       ...mockRoverState,
-      step_index: mockRoverState.step_index + 1,
       rover_state: nextState,
-      actuator: {
-        speed_pwm: 90,
-        top_limit_switch: nextState === 'TRANSIT',
-        bottom_limit_switch: nextState === 'INTERROGATION'
-      },
-      is_estop: false
+      waypoint_index:
+        nextState === 'TRANSIT' && mockRoverState.rover_state === 'RETRACTION'
+          ? (mockRoverState.waypoint_index + 1) % mockRoverState.total_waypoints
+          : mockRoverState.waypoint_index,
+      hardware: {
+        ...mockRoverState.hardware,
+        actuator_position: probeDown ? 'BOTTOM' : 'TOP',
+        probe_depth_cm: probeDown ? 15.0 : 0.0,
+        top_limit: !probeDown,
+        bottom_limit: probeDown
+      }
     };
 
     return mockRoverState;
@@ -177,7 +184,19 @@ export const apiService = {
         console.warn('Backend simulator reset call failed');
       }
     }
-    mockRoverState = { ...MOCK_ROVER_STATUS, rover_state: 'TRANSIT', step_index: 0, is_estop: false };
+    mockRoverState = {
+      ...MOCK_ROVER_STATUS,
+      rover_state: 'TRANSIT',
+      waypoint_index: 0,
+      hardware: {
+        ...MOCK_ROVER_STATUS.hardware,
+        actuator_position: 'TOP',
+        probe_depth_cm: 0.0,
+        top_limit: true,
+        bottom_limit: false,
+        estop: false
+      }
+    };
     return mockRoverState;
   },
 
@@ -190,7 +209,11 @@ export const apiService = {
         console.warn('Backend E-Stop call failed');
       }
     }
-    mockRoverState = { ...mockRoverState, rover_state: 'E_STOP', is_estop: true };
+    mockRoverState = {
+      ...mockRoverState,
+      rover_state: 'EMERGENCY_STOP',
+      hardware: { ...mockRoverState.hardware, estop: true }
+    };
     return mockRoverState;
   }
 };
