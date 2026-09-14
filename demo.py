@@ -25,10 +25,12 @@ def run_demo():
     logging.info("  PRECISION SERICULTURE: AUTOMATED SOIL PROBING ROVER DEMO      ")
     logging.info("==================================================================")
 
-    # 1. Run ML Pipeline & Data Generation
-    logging.info("STEP 1: Executing ML Pipeline (Synthetic Plantation, IDW, RF Baseline & EfficientNet)...")
-    from ml.pipeline import run_full_ml_pipeline
-    metrics = run_full_ml_pipeline(num_samples=1000)
+    # 1. Data generation (explicit, append-only) then ML training (consumes DB)
+    logging.info("STEP 1a: Generating/importing synthetic plantation dataset (append-only, existing records preserved)...")
+    from ml.pipeline import seed_synthetic_data, run_full_ml_pipeline
+    seed_synthetic_data(num_samples=1000)
+    logging.info("STEP 1b: Training ML pipeline (IDW, RF Baseline & Spatial Regressor) on stored dataset...")
+    metrics = run_full_ml_pipeline(seed_synthetic_if_empty=False)
     logging.info("ML Pipeline completed successfully!")
 
     # 2. Start FastAPI Backend in background

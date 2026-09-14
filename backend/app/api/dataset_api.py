@@ -9,10 +9,11 @@ from pydantic import BaseModel, Field
 from backend.app.database.connection import get_db
 from backend.app.database.models import (
     SoilObservationModel, SoilAnalysisModel, MissionModel,
-    SpatialPredictionModel, FertilizerPrescriptionModel
+    SpatialPredictionModel, FertilizerPrescriptionModel,
+    SOURCE_SENSOR, SOURCE_SYNTHETIC, SOURCE_IMPORTED
 )
 from ml.synthetic_generator import SyntheticPlantationGenerator
-from ml.pipeline import run_full_ml_pipeline
+from ml.pipeline import seed_synthetic_data, run_full_ml_pipeline
 
 router = APIRouter(prefix="/api/dataset", tags=["Mock Dataset Management"])
 
@@ -111,7 +112,7 @@ def get_agronomic_zones():
 @router.get("/statistics")
 def get_dataset_statistics(db: Session = Depends(get_db)):
     """
-    Computes rich statistical summaries (mean, min, max, std, percentiles) for all mock soil observations.
+    Computes rich statistical summaries (mean, min, max, std, percentiles) for all soil observations.
     """
     observations = db.query(SoilObservationModel).all()
     if not observations:
@@ -144,12 +145,16 @@ def get_dataset_statistics(db: Session = Depends(get_db)):
 
     variety_counts = db.query(SoilObservationModel.mulberry_variety, func.count(SoilObservationModel.id)).group_by(SoilObservationModel.mulberry_variety).all()
     texture_counts = db.query(SoilObservationModel.soil_texture, func.count(SoilObservationModel.id)).group_by(SoilObservationModel.soil_texture).all()
+    source_counts = db.query(SoilObservationModel.source, func.count(SoilObservationModel.id)).group_by(SoilObservationModel.source).all()
 
     return {
         "total_records": len(observations),
         "parameters": stats,
         "cultivar_distribution": {v[0]: v[1] for v in variety_counts if v[0]},
-        "texture_distribution": {t[0]: t[1] for t in texture_counts if t[0]}
+        "texture_distribution": {t[0]: t[1] for t in texture_counts if t[0]},
+        "source_distribution": {
+            (s or SOURCE_SENSOR): c for s, c in source_counts
+        }
     }
 
 @router.get("/raw")
@@ -201,21 +206,35 @@ def get_raw_mock_dataset(
 @router.post("/generate")
 def generate_custom_mock_dataset(req: DatasetGenerateRequest, background_tasks: BackgroundTasks):
     """
-    Triggers dynamic generation of synthetic mock dataset and optionally retrains all ML models.
+    Explicit synthetic dataset generation: APPEND-ONLY import.
+
+    Synthetic observations are upserted idempotently (source=SYNTHETIC, keyed by
+    sample_id); SENSOR/IMPORTED observations and all other tables are never
+    touched. Historical rover records survive every generation run.
     """
     def task_generate():
-        run_full_ml_pipeline(num_samples=req.num_samples)
+        seed_synthetic_data(num_samples=req.num_samples)
+        if req.retrain_models:
+            run_full_ml_pipeline(seed_synthetic_if_empty=False)
 
     background_tasks.add_task(task_generate)
+    message = (
+        f"Generating {req.num_samples} synthetic observations (append-only, "
+        f"existing records preserved)."
+    )
+    if req.retrain_models:
+        message += " Retraining spatial ML models in background."
     return {
         "status": "QUEUED",
-        "message": f"Generating {req.num_samples} mock observations and retraining spatial ML pipeline in background."
+        "message": message,
     }
 
 @router.delete("/clear")
 def clear_mock_dataset(db: Session = Depends(get_db)):
     """
-    Clears all soil observations, spatial predictions, and prescriptions from the database.
+    ADMIN-ONLY, EXPLICIT, destructive reset. This is the ONLY place in the
+    codebase that wipes all data tables, and it only runs when called directly.
+    The ML pipeline and /api/dataset/generate never invoke this.
     """
     db.query(SoilAnalysisModel).delete()
     db.query(SoilObservationModel).delete()

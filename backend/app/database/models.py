@@ -1,7 +1,12 @@
 from datetime import datetime
-from sqlalchemy import Column, Integer, Float, String, DateTime, Boolean, ForeignKey, Index, Text
+from sqlalchemy import Column, Integer, Float, String, DateTime, Boolean, ForeignKey, Index, Text, UniqueConstraint
 from sqlalchemy.orm import relationship
 from backend.app.database.connection import Base
+
+# Provenance of a soil observation row.
+SOURCE_SENSOR = "SENSOR"          # live rover / simulator interrogations
+SOURCE_SYNTHETIC = "SYNTHETIC"    # ml.synthetic_generator imports
+SOURCE_IMPORTED = "IMPORTED"      # external files / manual imports
 
 class MissionModel(Base):
     __tablename__ = "missions"
@@ -62,6 +67,9 @@ class SoilObservationModel(Base):
     
     rover_state = Column(String, default="INTERROGATION")
     is_valid = Column(Boolean, default=True)
+    # Data provenance boundary: SENSOR (live/simulator), SYNTHETIC (generator), IMPORTED.
+    # Nullable: pre-existing rows default to SENSOR via the idempotent migration.
+    source = Column(String(20), nullable=True, default=SOURCE_SENSOR, index=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
     mission = relationship("MissionModel", back_populates="observations")
@@ -70,6 +78,7 @@ class SoilObservationModel(Base):
     __table_args__ = (
         Index("idx_spatial_coords", "latitude", "longitude"),
         Index("idx_sample_mission", "sample_id", "mission_id"),
+        UniqueConstraint("source", "sample_id", name="uq_obs_source_sample"),
     )
 
 class SoilAnalysisModel(Base):
@@ -119,6 +128,7 @@ class SpatialPredictionModel(Base):
 
     __table_args__ = (
         Index("idx_model_grid", "model_type", "grid_x", "grid_y"),
+        UniqueConstraint("model_type", "grid_x", "grid_y", name="uq_pred_model_grid"),
     )
 
 class FertilizerPrescriptionModel(Base):

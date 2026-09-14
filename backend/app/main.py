@@ -5,7 +5,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from backend.app.config import settings
-from backend.app.database.connection import engine, Base
+from backend.app.database.connection import engine, Base, run_idempotent_migrations
 from backend.app.api import telemetry, samples, analysis, predictions, prescriptions, simulator_api, missions, dataset_api
 
 # Setup logging
@@ -16,6 +16,7 @@ logger = logging.getLogger("precision_sericulture_backend")
 async def lifespan(app: FastAPI):
     logger.info("Initializing Precision Sericulture Database Tables...")
     Base.metadata.create_all(bind=engine)
+    run_idempotent_migrations()
     logger.info("Precision Sericulture Backend Started Successfully.")
     yield
     logger.info("Precision Sericulture Backend Shutting Down.")
