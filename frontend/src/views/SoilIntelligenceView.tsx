@@ -1,5 +1,14 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
+  Bar,
+  BarChart,
+  Legend,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import {
   AlertTriangle,
   Bug,
   Download,
@@ -108,6 +117,11 @@ export function SoilIntelligenceView() {
   const [spatialData, setSpatialData] = useState<SpatialGridResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [cropStage, setCropStage] = useState('Vegetative');
+  const [symptoms, setSymptoms] = useState('');
+  const [suspectedPest, setSuspectedPest] = useState('');
+  const [pestToken, setPestToken] = useState('');
+  const [pestNotice, setPestNotice] = useState('');
 
   useEffect(() => {
     fetch(API + '/api/missions')
@@ -143,25 +157,20 @@ export function SoilIntelligenceView() {
   }, [missionId, mode]);
 
   useEffect(() => {
-    void loadHistory();
+    const timer = setTimeout(() => { void loadHistory(); }, 0);
+    return () => clearTimeout(timer);
   }, [loadHistory]);
 
-  useEffect(() => {
-    if (!selectedCheckpointId && history.length > 0) {
-      const firstSampled = history.find(h => h.sample_id) || history[0];
-      setSelectedCheckpointId(firstSampled.checkpoint_id);
-    }
-  }, [history, selectedCheckpointId]);
-
-  const selected = history.find(h => h.checkpoint_id === selectedCheckpointId) || null;
+  const effectiveCheckpointId =
+    selectedCheckpointId || history.find(h => h.sample_id)?.checkpoint_id || history[0]?.checkpoint_id || '';
+  const selected = history.find(h => h.checkpoint_id === effectiveCheckpointId) || null;
+  const activeDiagnosis = selected?.sample_id && diagnosis?.sample_id === selected.sample_id ? diagnosis : null;
 
   useEffect(() => {
-    if (!selected?.sample_id) {
-      setDiagnosis(null);
-      return;
-    }
+    const sampleId = selected?.sample_id;
+    if (!sampleId) return;
     let active = true;
-    fetch(`${API}/api/field/checkpoints/${encodeURIComponent(selected.sample_id)}`)
+    fetch(`${API}/api/field/checkpoints/${encodeURIComponent(sampleId)}`)
       .then(r => { if (!r.ok) throw new Error('Diagnosis unavailable'); return r.json(); })
       .then(d => { if (active) setDiagnosis(d as Diagnosis); })
       .catch(e => { if (active) setError(String(e)); });
@@ -178,6 +187,44 @@ export function SoilIntelligenceView() {
 
   const sampledCount = history.filter(h => h.status === 'SAMPLED').length;
   const deficientCount = history.filter(h => h.overall_soil_status && h.overall_soil_status !== 'SUFFICIENT').length;
+
+  const submitPestObservation = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!effectiveCheckpointId || !symptoms.trim()) return;
+    setPestNotice('');
+    try {
+      const res = await fetch(`${API}/api/field/pest-observations`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(pestToken ? { 'X-Rover-Token': pestToken } : {}),
+        },
+        body: JSON.stringify({
+          mission_id: missionId,
+          checkpoint_id: effectiveCheckpointId,
+          crop_stage: cropStage,
+          symptoms: symptoms.trim(),
+          suspected_pest: suspectedPest.trim() || null,
+        }),
+      });
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        throw new Error(errBody.detail || `HTTP ${res.status}`);
+      }
+      setSymptoms('');
+      setSuspectedPest('');
+      setPestNotice('Pest observation logged (AWAITING_EXPERT_DIAGNOSIS). No pesticide dose prescribed.');
+      await loadHistory();
+    } catch (err) {
+      setPestNotice('Submit failed: ' + (err instanceof Error ? err.message : String(err)));
+    }
+  };
+
+  const npkChartData = activeDiagnosis ? [
+    { nutrient: 'Nitrogen (N)', Measured: activeDiagnosis.measured.nitrogen ?? 0, Target: activeDiagnosis.targets.n },
+    { nutrient: 'Phosphorus (P)', Measured: activeDiagnosis.measured.phosphorus ?? 0, Target: activeDiagnosis.targets.p },
+    { nutrient: 'Potassium (K)', Measured: activeDiagnosis.measured.potassium ?? 0, Target: activeDiagnosis.targets.k },
+  ] : [];
 
   return (
     <div className="space-y-6 pb-12">
@@ -238,7 +285,7 @@ export function SoilIntelligenceView() {
         <label className="text-xs text-slate-300 flex items-center gap-2">
           Checkpoint
           <select
-            value={selectedCheckpointId}
+            value={effectiveCheckpointId}
             onChange={e => setSelectedCheckpointId(e.target.value)}
             className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 min-w-[210px]"
           >
@@ -281,17 +328,17 @@ export function SoilIntelligenceView() {
         </div>
       )}
 
-      {diagnosis && selected?.sample_id === diagnosis.sample_id && (
+      {activeDiagnosis && selected?.sample_id === activeDiagnosis.sample_id && (
         <div className="grid grid-cols-1 xl:grid-cols-3 gap-5">
           {/* Measured vs Target Table */}
           <section className="xl:col-span-2 bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="font-bold text-lg">Measured vs. Mulberry Targets — {selected.checkpoint_id}</h3>
               <div className="flex flex-wrap gap-2 text-xs">
-                <span className="px-2 py-1 rounded bg-slate-800 font-mono">{diagnosis.sample_id}</span>
-                <span className="px-2 py-1 rounded bg-sky-500/10 border border-sky-500/30 text-sky-300">{diagnosis.source}</span>
-                {diagnosis.timestamp && (
-                  <span className="px-2 py-1 rounded bg-slate-800 text-slate-300">{new Date(diagnosis.timestamp).toLocaleString()}</span>
+                <span className="px-2 py-1 rounded bg-slate-800 font-mono">{activeDiagnosis.sample_id}</span>
+                <span className="px-2 py-1 rounded bg-sky-500/10 border border-sky-500/30 text-sky-300">{activeDiagnosis.source}</span>
+                {activeDiagnosis.timestamp && (
+                  <span className="px-2 py-1 rounded bg-slate-800 text-slate-300">{new Date(activeDiagnosis.timestamp).toLocaleString()}</span>
                 )}
               </div>
             </div>
@@ -308,19 +355,19 @@ export function SoilIntelligenceView() {
                 </thead>
                 <tbody>
                   {METRIC_ROWS.map(row => {
-                    const val = diagnosis.measured[row.key];
+                    const val = activeDiagnosis.measured[row.key];
                     let badge = 'RECORDED';
                     if (val == null) badge = 'NOT MEASURED';
-                    else if (row.key === 'ph') badge = diagnosis.analysis.ph_status;
-                    else if (row.key === 'ec') badge = diagnosis.analysis.ec_status;
-                    else if (row.key === 'nitrogen') badge = diagnosis.analysis.n_deficiency > 0 ? `DEFICIT (${diagnosis.analysis.n_deficiency.toFixed(1)})` : 'SUFFICIENT';
-                    else if (row.key === 'phosphorus') badge = diagnosis.analysis.p_deficiency > 0 ? `DEFICIT (${diagnosis.analysis.p_deficiency.toFixed(1)})` : 'SUFFICIENT';
-                    else if (row.key === 'potassium') badge = diagnosis.analysis.k_deficiency > 0 ? `DEFICIT (${diagnosis.analysis.k_deficiency.toFixed(1)})` : 'SUFFICIENT';
+                    else if (row.key === 'ph') badge = activeDiagnosis.analysis.ph_status;
+                    else if (row.key === 'ec') badge = activeDiagnosis.analysis.ec_status;
+                    else if (row.key === 'nitrogen') badge = activeDiagnosis.analysis.n_deficiency > 0 ? `DEFICIT (${activeDiagnosis.analysis.n_deficiency.toFixed(1)})` : 'SUFFICIENT';
+                    else if (row.key === 'phosphorus') badge = activeDiagnosis.analysis.p_deficiency > 0 ? `DEFICIT (${activeDiagnosis.analysis.p_deficiency.toFixed(1)})` : 'SUFFICIENT';
+                    else if (row.key === 'potassium') badge = activeDiagnosis.analysis.k_deficiency > 0 ? `DEFICIT (${activeDiagnosis.analysis.k_deficiency.toFixed(1)})` : 'SUFFICIENT';
                     return (
                       <tr key={row.key} className="border-b border-slate-800/80">
                         <td className="py-2.5 font-medium text-slate-200">{row.label}</td>
                         <td className="font-mono text-slate-100">{val == null ? 'Not measured' : `${fmt(val)} ${row.unit}`}</td>
-                        <td className="text-slate-400">{row.target(diagnosis.targets)} {val != null && row.target(diagnosis.targets) !== 'No calibrated target' && row.target(diagnosis.targets) !== 'Lab validation required' ? row.unit : ''}</td>
+                        <td className="text-slate-400">{row.target(activeDiagnosis.targets)} {val != null && row.target(activeDiagnosis.targets) !== 'No calibrated target' && row.target(activeDiagnosis.targets) !== 'Lab validation required' ? row.unit : ''}</td>
                         <td>
                           <span className={`text-xs px-2 py-0.5 rounded font-semibold ${
                             badge === 'NOT MEASURED' ? 'bg-slate-800 text-slate-400'
@@ -338,12 +385,30 @@ export function SoilIntelligenceView() {
               </table>
             </div>
 
-            {diagnosis.findings && diagnosis.findings.length > 0 && (
+            {activeDiagnosis.findings && activeDiagnosis.findings.length > 0 && (
               <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-3.5 space-y-1.5">
                 <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400">Diagnostic Findings</h4>
                 <ul className="text-xs text-slate-300 space-y-1 list-disc list-inside">
-                  {diagnosis.findings.map((f, i) => <li key={i}>{f}</li>)}
+                  {activeDiagnosis.findings.map((f, i) => <li key={i}>{f}</li>)}
                 </ul>
+              </div>
+            )}
+
+            {npkChartData.length > 0 && (
+              <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-3.5">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">Measured vs. Configured Target NPK</h4>
+                <div className="h-44 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={npkChartData}>
+                      <XAxis dataKey="nutrient" stroke="#94a3b8" fontSize={11} />
+                      <YAxis stroke="#94a3b8" fontSize={11} />
+                      <Tooltip contentStyle={{ backgroundColor: '#0f172a', borderColor: '#334155', fontSize: 12 }} />
+                      <Legend wrapperStyle={{ fontSize: 11 }} />
+                      <Bar dataKey="Measured" fill="#10b981" radius={[4, 4, 0, 0]} />
+                      <Bar dataKey="Target" fill="#38bdf8" radius={[4, 4, 0, 0]} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
               </div>
             )}
           </section>
@@ -356,7 +421,7 @@ export function SoilIntelligenceView() {
             <div className="grid grid-cols-2 gap-3 text-xs">
               <div className="bg-slate-950 border border-slate-800 rounded-xl p-3">
                 <p className="text-slate-400">Overall Status</p>
-                <p className="text-sm font-bold text-emerald-300 mt-1">{diagnosis.analysis.overall_soil_status}</p>
+                <p className="text-sm font-bold text-emerald-300 mt-1">{activeDiagnosis.analysis.overall_soil_status}</p>
               </div>
               <div className="bg-slate-950 border border-slate-800 rounded-xl p-3">
                 <p className="text-slate-400">Soil Health Index</p>
@@ -368,13 +433,13 @@ export function SoilIntelligenceView() {
 
             <div className="space-y-2">
               <p className="text-xs font-semibold text-slate-400 uppercase">Indicative Nutrient Estimates</p>
-              {diagnosis.recommendations.nutrients.map(n => (
+              {activeDiagnosis.recommendations.nutrients.map(n => (
                 <div key={n.name} className="flex justify-between items-center bg-slate-800/60 border border-slate-700/60 rounded-lg px-3 py-2 text-sm">
                   <span className="text-slate-300">{n.name}</span>
                   <span className="font-mono font-bold text-white">{fmt(n.amount_kg_ha, 1)} kg/ha*</span>
                 </div>
               ))}
-              <p className="text-[11px] text-amber-300 leading-relaxed">{diagnosis.recommendations.warning}</p>
+              <p className="text-[11px] text-amber-300 leading-relaxed">{activeDiagnosis.recommendations.warning}</p>
             </div>
           </section>
         </div>
@@ -433,7 +498,7 @@ export function SoilIntelligenceView() {
               {pestGuidance?.reason || 'Soil pH, EC and NPK cannot identify pests or prescribe safe pesticide rates.'}
             </p>
           </div>
-          <div className="space-y-2 max-h-60 overflow-y-auto">
+          <div className="space-y-2 max-h-48 overflow-y-auto">
             {pestObs.length === 0 ? (
               <p className="text-xs text-slate-400">No pest observations logged for mission {missionId}.</p>
             ) : (
@@ -449,6 +514,46 @@ export function SoilIntelligenceView() {
               ))
             )}
           </div>
+          <form onSubmit={submitPestObservation} className="border-t border-slate-800 pt-3 space-y-2 text-xs">
+            <p className="font-semibold text-slate-300">Log Checkpoint Pest Observation (Authenticated)</p>
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                value={cropStage}
+                onChange={e => setCropStage(e.target.value)}
+                placeholder="Crop stage"
+                className="bg-slate-950 border border-slate-700 rounded px-2 py-1.5 text-slate-200"
+              />
+              <input
+                value={suspectedPest}
+                onChange={e => setSuspectedPest(e.target.value)}
+                placeholder="Suspected pest (optional)"
+                className="bg-slate-950 border border-slate-700 rounded px-2 py-1.5 text-slate-200"
+              />
+            </div>
+            <input
+              value={symptoms}
+              onChange={e => setSymptoms(e.target.value)}
+              placeholder="Observed leaf/stem symptoms..."
+              className="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1.5 text-slate-200"
+            />
+            <div className="flex gap-2">
+              <input
+                type="password"
+                value={pestToken}
+                onChange={e => setPestToken(e.target.value)}
+                placeholder="X-Rover-Token"
+                className="flex-1 bg-slate-950 border border-slate-700 rounded px-2 py-1.5 text-slate-200"
+              />
+              <button
+                type="submit"
+                disabled={!symptoms.trim() || !effectiveCheckpointId}
+                className="px-3 py-1.5 rounded bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-bold"
+              >
+                Log Observation
+              </button>
+            </div>
+            {pestNotice && <p className="text-[11px] text-sky-300">{pestNotice}</p>}
+          </form>
         </section>
       </div>
 
@@ -478,7 +583,7 @@ export function SoilIntelligenceView() {
                   key={h.checkpoint_id}
                   onClick={() => setSelectedCheckpointId(h.checkpoint_id)}
                   className={`border-b border-slate-800 cursor-pointer hover:bg-slate-800/50 ${
-                    h.checkpoint_id === selectedCheckpointId ? 'bg-emerald-500/10' : ''
+                    h.checkpoint_id === effectiveCheckpointId ? 'bg-emerald-500/10' : ''
                   }`}
                 >
                   <td className="py-2.5 font-bold text-slate-200">{h.checkpoint_id}</td>

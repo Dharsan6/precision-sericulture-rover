@@ -20,29 +20,48 @@ import {
 export const RoverControlView: React.FC = () => {
   const [status, setStatus] = useState<RoverSimulatorStatus | null>(null);
   const [isExecuting, setIsExecuting] = useState<boolean>(false);
-
-  const fetchStatus = async () => {
-    try {
-      const res = await apiService.getSimulatorStatus();
-      setStatus(res);
-    } catch (e) {
-      console.error('Failed to fetch rover status:', e);
-    }
-  };
+  const [error, setError] = useState<string>('');
+  const [missionBanner, setMissionBanner] = useState<string>('');
 
   useEffect(() => {
-    fetchStatus();
-    const interval = setInterval(fetchStatus, 3000);
-    return () => clearInterval(interval);
+    let active = true;
+    const fetchStatus = async () => {
+      try {
+        const res = await apiService.getSimulatorStatus();
+        if (active) { setStatus(res); setError(''); }
+      } catch (e) {
+        if (active) setError(e instanceof Error ? e.message : 'Rover simulator API unreachable');
+      }
+    };
+    void fetchStatus();
+    const interval = setInterval(() => void fetchStatus(), 3000);
+    return () => { active = false; clearInterval(interval); };
   }, []);
 
   const handleStep = async () => {
     setIsExecuting(true);
+    setMissionBanner('');
     try {
       const res = await apiService.stepSimulator();
       setStatus(res);
+      setError('');
     } catch (e) {
-      console.error('Step execution failed:', e);
+      setError(e instanceof Error ? e.message : 'Step execution failed');
+    } finally {
+      setIsExecuting(false);
+    }
+  };
+
+  const handleRunFullMission = async () => {
+    setIsExecuting(true);
+    setMissionBanner('');
+    try {
+      const res = await apiService.runSimulatorMission();
+      setStatus(res.status);
+      setMissionBanner(res.completed ? `8-checkpoint mission completed (${res.samples.length} samples persisted).` : `Mission stopped: ${res.reason}`);
+      setError('');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Full mission execution failed');
     } finally {
       setIsExecuting(false);
     }
@@ -50,11 +69,13 @@ export const RoverControlView: React.FC = () => {
 
   const handleReset = async () => {
     setIsExecuting(true);
+    setMissionBanner('');
     try {
       const res = await apiService.resetSimulator();
       setStatus(res);
+      setError('');
     } catch (e) {
-      console.error('Reset failed:', e);
+      setError(e instanceof Error ? e.message : 'Reset failed');
     } finally {
       setIsExecuting(false);
     }
@@ -62,11 +83,13 @@ export const RoverControlView: React.FC = () => {
 
   const handleEstop = async () => {
     setIsExecuting(true);
+    setMissionBanner('');
     try {
       const res = await apiService.estopSimulator();
       setStatus(res);
+      setError('');
     } catch (e) {
-      console.error('E-stop failed:', e);
+      setError(e instanceof Error ? e.message : 'E-stop failed');
     } finally {
       setIsExecuting(false);
     }
@@ -122,7 +145,7 @@ export const RoverControlView: React.FC = () => {
         </div>
 
         {/* Simulator Control Action Buttons */}
-        <div className="flex items-center space-x-3">
+        <div className="flex flex-wrap items-center gap-3">
           <button
             onClick={handleStep}
             disabled={isExecuting || (status?.hardware.estop ?? false)}
@@ -130,6 +153,15 @@ export const RoverControlView: React.FC = () => {
           >
             <Play className="w-4 h-4 fill-current" />
             <span>Step State ({status?.rover_state || 'TRANSIT'})</span>
+          </button>
+
+          <button
+            onClick={handleRunFullMission}
+            disabled={isExecuting || (status?.hardware.estop ?? false)}
+            className="px-4 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white font-bold text-sm flex items-center space-x-2 transition-all"
+          >
+            <Play className="w-4 h-4" />
+            <span>Run 8-Point Mission</span>
           </button>
 
           <button
@@ -151,6 +183,19 @@ export const RoverControlView: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {error && (
+        <div className="glass-panel p-4 rounded-xl border border-rose-500/40 bg-rose-500/10 text-rose-200 text-xs flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+          <span>Backend unreachable ({error}). Simulator controls require FastAPI or explicit Mock Mode.</span>
+        </div>
+      )}
+      {missionBanner && (
+        <div className="glass-panel p-4 rounded-xl border border-emerald-500/40 bg-emerald-500/10 text-emerald-200 text-xs flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+          <span>{missionBanner}</span>
+        </div>
+      )}
 
       {/* Emergency Stop Alert Banner */}
       {status?.hardware.estop && (

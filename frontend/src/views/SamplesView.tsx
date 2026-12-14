@@ -15,19 +15,32 @@ export const SamplesView: React.FC = () => {
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [selectedSample, setSelectedSample] = useState<SoilObservation | null>(null);
   const [analysis, setAnalysis] = useState<AgronomicAnalysis | null>(null);
+  const [error, setError] = useState<string>('');
 
   useEffect(() => {
+    let active = true;
     const fetchSamples = async () => {
-      const res = await apiService.getTelemetry(50);
-      setSamples(res);
+      try {
+        const res = await apiService.getTelemetry(50);
+        if (active) { setSamples(res); setError(''); }
+      } catch (e) {
+        if (active) setError(e instanceof Error ? e.message : 'Unable to load soil observations');
+      }
     };
-    fetchSamples();
+    void fetchSamples();
+    return () => { active = false; };
   }, []);
 
   const handleInspect = async (sample: SoilObservation) => {
     setSelectedSample(sample);
-    const analysisRes = await apiService.getSampleAnalysis(sample.sample_id);
-    setAnalysis(analysisRes);
+    try {
+      const analysisRes = await apiService.getSampleAnalysis(sample.sample_id);
+      setAnalysis(analysisRes);
+      setError('');
+    } catch (e) {
+      setAnalysis(null);
+      setError(e instanceof Error ? e.message : 'Unable to load sample analysis');
+    }
   };
 
   const filteredSamples = samples.filter(s =>
@@ -64,6 +77,12 @@ export const SamplesView: React.FC = () => {
           />
         </div>
       </div>
+
+      {error && (
+        <div className="glass-panel p-4 rounded-xl border border-rose-500/40 bg-rose-500/10 text-rose-200 text-xs font-mono">
+          Backend disconnected ({error}). Start FastAPI or enable Mock Mode to preview offline observations.
+        </div>
+      )}
 
       {/* Main Samples Table */}
       <div className="glass-panel rounded-2xl border border-slate-800 overflow-hidden">

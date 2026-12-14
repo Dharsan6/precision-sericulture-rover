@@ -59,47 +59,46 @@ class ZTS3002ModbusDecoder:
             "potassium": potassium
         }
 
+    @staticmethod
+    def _crc16(data: bytes) -> int:
+        crc = 0xFFFF
+        for b in data:
+            crc ^= b
+            for _ in range(8):
+                crc = ((crc >> 1) ^ 0xA001) if (crc & 0x0001) else (crc >> 1)
+        return crc
+
     def decode_hex_payload(self, hex_payload: str) -> Dict[str, float]:
         """
         Decodes a raw Modbus RTU RS485 response frame in hexadecimal string format.
-        Example frame: 01 03 0E 01C2 00F0 02EE 0044 0118 006E 0078 [CRC1] [CRC2]
+        Raises ValueError on malformed frames or CRC mismatches rather than inventing fake data.
         """
-        try:
-            clean_hex = hex_payload.replace(" ", "").replace("0x", "")
-            bytes_data = bytes.fromhex(clean_hex)
-            
-            # Minimum length check for Modbus RTU response header + payload + CRC
-            if len(bytes_data) < 7:
-                raise ValueError("Modbus RTU frame too short")
-            
-            # Slave address validation
-            slave = bytes_data[0]
-            func = bytes_data[1]
-            byte_count = bytes_data[2]
-            
-            if func != 0x03:
-                raise ValueError(f"Unsupported Modbus function code 0x{func:02X}")
-            
-            # Read 16-bit register words
-            words = []
-            for i in range(3, 3 + byte_count, 2):
-                if i + 1 < len(bytes_data):
-                    val = (bytes_data[i] << 8) | bytes_data[i+1]
-                    words.append(val)
-            
-            reg_dict = {idx: val for idx, val in enumerate(words)}
-            return self.decode_registers(reg_dict)
-        except Exception as e:
-            logger.error(f"Failed to parse hex payload '{hex_payload}': {e}")
-            # Fallback safe default
-            return {
-                "moisture": 45.0,
-                "ec": 0.75,
-                "ph": 6.8,
-                "nitrogen": 280.0,
-                "phosphorus": 110.0,
-                "potassium": 120.0
-            }
+        clean_hex = hex_payload.replace(" ", "").replace("0x", "")
+        bytes_data = bytes.fromhex(clean_hex)
+
+        if len(bytes_data) < 7:
+            raise ValueError("Modbus RTU frame too short")
+
+        func = bytes_data[1]
+        byte_count = bytes_data[2]
+
+        if func != 0x03:
+            raise ValueError(f"Unsupported Modbus function code 0x{func:02X}")
+        if len(bytes_data) < 3 + byte_count + 2:
+            raise ValueError("Truncated Modbus RTU frame")
+
+        frame_body = bytes_data[:3 + byte_count]
+        received_crc = int.from_bytes(bytes_data[3 + byte_count:5 + byte_count], "little")
+        if self._crc16(frame_body) != received_crc:
+            raise ValueError("Modbus RTU CRC-16 checksum mismatch")
+
+        words = []
+        for i in range(3, 3 + byte_count, 2):
+            val = (bytes_data[i] << 8) | bytes_data[i + 1]
+            words.append(val)
+
+        reg_dict = {idx: val for idx, val in enumerate(words)}
+        return self.decode_registers(reg_dict)
 
     @staticmethod
     def validate_reading(data: Dict[str, float]) -> Tuple[bool, str]:

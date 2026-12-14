@@ -181,16 +181,15 @@ export function FieldIntelligenceView() {
   }, [mode, missionId]);
 
   useEffect(() => {
-    void refresh();
-    const timer = setInterval(() => void refresh(), 1500);
-    return () => clearInterval(timer);
+    const initial = setTimeout(() => { void refresh(); }, 0);
+    const timer = setInterval(() => void refresh(), 2000);
+    return () => { clearTimeout(initial); clearInterval(timer); };
   }, [refresh]);
 
   useEffect(() => {
     const sampleId = selected?.sample_id;
-    if (!sampleId) { setDiagnosis(null); return; }
+    if (!sampleId) return;
     let active = true;
-    setDiagnosis(null);
     fetch(API + '/api/field/checkpoints/' + encodeURIComponent(sampleId))
       .then(r => { if (!r.ok) throw new Error('Diagnosis unavailable'); return r.json(); })
       .then(v => { if (active) setDiagnosis(v as Diagnosis); })

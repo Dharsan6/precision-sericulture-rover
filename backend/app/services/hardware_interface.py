@@ -1,5 +1,6 @@
 from abc import ABC, abstractmethod
 from typing import Dict, Any, Tuple, Optional
+import os
 import time
 import random
 import math
@@ -50,19 +51,26 @@ class MockGPS(GPSInterface):
 
 
 class RealGPS(GPSInterface):
-    """BN-880 GPS Receiver over Serial/UART interface"""
+    """BN-880 GPS Receiver over Serial/UART interface. Disabled by default."""
     def __init__(self, serial_port: str = "/dev/ttyUSB0", baud_rate: int = 9600):
         self.serial_port = serial_port
         self.baud_rate = baud_rate
 
+    def _require_hardware(self):
+        if os.getenv("TERRAX_HARDWARE_ENABLED", "false").lower() != "true":
+            raise RuntimeError("Physical GNSS disabled (TERRAX_HARDWARE_ENABLED=false); refusing placeholder coordinates.")
+        raise RuntimeError(f"Physical GNSS reader not connected on {self.serial_port}; no NMEA stream available.")
+
     def read_coordinates(self) -> Tuple[float, float, float]:
-        return (11.392100, 77.734200, 320.0)
+        self._require_hardware()
 
     def get_fix_status(self) -> str:
-        return "3D_FIX"
+        if os.getenv("TERRAX_HARDWARE_ENABLED", "false").lower() != "true":
+            return "NO_FIX"
+        return "NO_FIX"
 
     def get_satellites(self) -> int:
-        return 12
+        return 0
 
 
 # --- Soil Sensor Interface & Implementations ---
@@ -173,25 +181,16 @@ class MockSoilSensor(SoilSensorInterface):
 
 
 class RealModbusSoilSensor(SoilSensorInterface):
-    """Real ZTS-3002 RS485 Modbus RTU Soil Sensor"""
+    """Real ZTS-3002 RS485 Modbus RTU Soil Sensor. Disabled by default."""
     def __init__(self, serial_port: str = "/dev/ttyUSB1", slave_id: int = 1):
+        self.serial_port = serial_port
         self.decoder = ZTS3002ModbusDecoder()
         self.slave_id = slave_id
 
     def read_soil_parameters(self, lat: float, lon: float) -> Dict[str, Any]:
-        dummy_registers = {
-            0x0000: 450,  # 45.0%
-            0x0001: 265,  # 26.5 C
-            0x0002: 750,  # 0.75 dS/m
-            0x0003: 68,   # 6.8 pH
-            0x0004: 280,  # 280 N
-            0x0005: 110,  # 110 P
-            0x0006: 120   # 120 K
-        }
-        res = self.decoder.decode_registers(dummy_registers)
-        res["organic_carbon"] = 0.72
-        res["raw_hex"] = "01 03 0E 01C2 0109 02EE 0044 0118 006E 0078 A5C3"
-        return res
+        if os.getenv("TERRAX_HARDWARE_ENABLED", "false").lower() != "true":
+            raise RuntimeError("Physical Modbus sensor disabled (TERRAX_HARDWARE_ENABLED=false); refusing placeholder readings.")
+        raise RuntimeError(f"Physical ZTS-3002 Modbus sensor not connected on {self.serial_port}.")
 
 
 # --- Rover Hardware Interface & Implementations ---

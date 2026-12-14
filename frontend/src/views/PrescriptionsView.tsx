@@ -12,13 +12,20 @@ import {
 export const PrescriptionsView: React.FC = () => {
   const [prescriptions, setPrescriptions] = useState<FertilizerPrescriptionZone[]>([]);
   const [filterPriority, setFilterPriority] = useState<string>('ALL');
+  const [error, setError] = useState<string>('');
 
   useEffect(() => {
+    let active = true;
     const fetchPrescriptions = async () => {
-      const res = await apiService.getPrescriptions();
-      setPrescriptions(res);
+      try {
+        const res = await apiService.getPrescriptions();
+        if (active) { setPrescriptions(res); setError(''); }
+      } catch (e) {
+        if (active) setError(e instanceof Error ? e.message : 'Unable to load prescriptions');
+      }
     };
-    fetchPrescriptions();
+    void fetchPrescriptions();
+    return () => { active = false; };
   }, []);
 
   const filtered = prescriptions.filter(p => {
@@ -73,6 +80,12 @@ export const PrescriptionsView: React.FC = () => {
           <span>Export Prescriptions (CSV)</span>
         </button>
       </div>
+
+      {error && (
+        <div className="glass-panel p-4 rounded-xl border border-rose-500/40 bg-rose-500/10 text-rose-200 text-xs font-mono">
+          Backend disconnected ({error}). Start FastAPI or enable Mock Mode to preview offline prescriptions.
+        </div>
+      )}
 
       {/* Filter Tabs */}
       <div className="flex items-center space-x-2">

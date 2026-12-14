@@ -74,8 +74,9 @@ export const Header: React.FC<HeaderProps> = ({ onRefresh, onReturnHome }) => {
           </button>
         )}
 
-        <div className="flex items-center space-x-2 text-xs font-mono bg-slate-950/60 px-3 py-1.5 rounded-lg border border-slate-800">
-          <MapPin className="w-3.5 h-3.5 text-emerald-400 animate-pulse" />
+        <div className="flex items-center space-x-2 text-xs font-mono bg-slate-950/60 px-3 py-1.5 rounded-lg border border-slate-800" title="Reference plantation site coordinates">
+          <MapPin className="w-3.5 h-3.5 text-emerald-400" />
+          <span className="text-slate-400">Site:</span>
           <span className="text-slate-300">Lat: <strong className="text-emerald-400">11.3921°N</strong></span>
           <span className="text-slate-600">|</span>
           <span className="text-slate-300">Lon: <strong className="text-emerald-400">77.7342°E</strong></span>

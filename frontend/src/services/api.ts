@@ -15,7 +15,7 @@ import {
   MOCK_ROVER_STATUS
 } from '../mock/mockData';
 
-const API_BASE_URL = 'http://localhost:8000';
+export const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000').replace(/\/$/, '');
 
 let forceMockMode = false;
 let isBackendReachable = false;
@@ -44,6 +44,27 @@ export const setForceMockMode = (val: boolean) => {
 export const getForceMockMode = () => forceMockMode;
 export const getIsBackendConnected = () => isBackendReachable;
 
+const setReachable = (reachable: boolean) => {
+  if (isBackendReachable !== reachable) {
+    isBackendReachable = reachable;
+    notifyListeners();
+  }
+};
+
+async function fetchBackendJson<T>(path: string, init?: RequestInit): Promise<T> {
+  try {
+    const res = await fetch(`${API_BASE_URL}${path}`, init);
+    if (!res.ok) {
+      throw new Error(`API ${path} returned HTTP ${res.status}`);
+    }
+    setReachable(true);
+    return (await res.json()) as T;
+  } catch (err) {
+    setReachable(false);
+    throw err instanceof Error ? err : new Error(String(err));
+  }
+}
+
 export const checkBackendHealth = async (): Promise<boolean> => {
   try {
     const controller = new AbortController();
@@ -51,110 +72,62 @@ export const checkBackendHealth = async (): Promise<boolean> => {
     const res = await fetch(`${API_BASE_URL}/health`, { signal: controller.signal });
     clearTimeout(id);
     if (res.ok) {
-      isBackendReachable = true;
-      notifyListeners();
+      setReachable(true);
       return true;
     }
-  } catch (e) {
+  } catch {
     // Backend unreachable
   }
-  isBackendReachable = false;
-  notifyListeners();
+  setReachable(false);
   return false;
 };
 
 export const apiService = {
   getSummary: async (): Promise<PlantationSummary> => {
-    if (!forceMockMode && isBackendReachable) {
-      try {
-        const res = await fetch(`${API_BASE_URL}/api/plantation/summary`);
-        if (res.ok) return await res.json();
-      } catch (_e) {
-        console.warn('Backend call failed, falling back to mock dataset');
-      }
-    }
-    return MOCK_SUMMARY;
+    if (forceMockMode) return MOCK_SUMMARY;
+    return fetchBackendJson<PlantationSummary>('/api/plantation/summary');
   },
 
   getTelemetry: async (limit: number = 100): Promise<SoilObservation[]> => {
-    if (!forceMockMode && isBackendReachable) {
-      try {
-        const res = await fetch(`${API_BASE_URL}/api/telemetry?limit=${limit}`);
-        if (res.ok) return await res.json();
-      } catch (_e) {
-        console.warn('Backend telemetry call failed, falling back to mock dataset');
-      }
-    }
-    return MOCK_SAMPLES.slice(0, limit);
+    if (forceMockMode) return MOCK_SAMPLES.slice(0, limit);
+    return fetchBackendJson<SoilObservation[]>(`/api/telemetry?limit=${limit}`);
   },
 
   getSampleAnalysis: async (sampleId: string): Promise<AgronomicAnalysis | null> => {
-    if (!forceMockMode && isBackendReachable) {
-      try {
-        const res = await fetch(`${API_BASE_URL}/api/analysis/${sampleId}`);
-        if (res.ok) return await res.json();
-      } catch (_e) {
-        console.warn('Backend analysis call failed');
-      }
+    if (forceMockMode) {
+      return MOCK_ANALYSIS_LIST.find(a => a.sample_id === sampleId) || MOCK_ANALYSIS_LIST[0];
     }
-    const found = MOCK_ANALYSIS_LIST.find(a => a.sample_id === sampleId);
-    return found || MOCK_ANALYSIS_LIST[0];
+    return fetchBackendJson<AgronomicAnalysis>(`/api/analysis/${encodeURIComponent(sampleId)}`);
   },
 
   getSpatialPredictions: async (modelType: 'IDW' | 'RandomForest' | 'EfficientNet'): Promise<SpatialGridResponse> => {
-    if (!forceMockMode && isBackendReachable) {
-      try {
-        const res = await fetch(`${API_BASE_URL}/api/predictions?model_type=${modelType}`);
-        if (res.ok) return await res.json();
-      } catch (_e) {
-        console.warn('Backend spatial predictions call failed');
-      }
+    if (forceMockMode) {
+      return MOCK_SPATIAL_RESPONSES[modelType] || MOCK_SPATIAL_RESPONSES.IDW;
     }
-    return MOCK_SPATIAL_RESPONSES[modelType] || MOCK_SPATIAL_RESPONSES.IDW;
+    return fetchBackendJson<SpatialGridResponse>(`/api/predictions?model_type=${encodeURIComponent(modelType)}`);
   },
 
   getPrescriptions: async (): Promise<FertilizerPrescriptionZone[]> => {
-    if (!forceMockMode && isBackendReachable) {
-      try {
-        const res = await fetch(`${API_BASE_URL}/api/prescriptions`);
-        if (res.ok) return await res.json();
-      } catch (_e) {
-        console.warn('Backend prescriptions call failed');
-      }
-    }
-    return MOCK_PRESCRIPTIONS;
+    if (forceMockMode) return MOCK_PRESCRIPTIONS;
+    return fetchBackendJson<FertilizerPrescriptionZone[]>('/api/prescriptions');
   },
 
   getSimulatorStatus: async (): Promise<RoverSimulatorStatus> => {
-    if (!forceMockMode && isBackendReachable) {
-      try {
-        const res = await fetch(`${API_BASE_URL}/api/simulator/status`);
-        if (res.ok) return await res.json();
-      } catch (_e) {
-        console.warn('Backend simulator status call failed');
-      }
-    }
-    return mockRoverState;
+    if (forceMockMode) return mockRoverState;
+    return fetchBackendJson<RoverSimulatorStatus>('/api/simulator/status');
   },
 
   stepSimulator: async (): Promise<RoverSimulatorStatus> => {
-    if (!forceMockMode && isBackendReachable) {
-      try {
-        const res = await fetch(`${API_BASE_URL}/api/simulator/step`, { method: 'POST' });
-        if (res.ok) return await res.json();
-      } catch (_e) {
-        console.warn('Backend simulator step call failed');
-      }
+    if (!forceMockMode) {
+      return fetchBackendJson<RoverSimulatorStatus>('/api/simulator/step', { method: 'POST' });
     }
-    
+
     const states: ('TRANSIT' | 'DEPLOYMENT' | 'INTERROGATION' | 'RETRACTION')[] = [
       'TRANSIT', 'DEPLOYMENT', 'INTERROGATION', 'RETRACTION'
     ];
-    const currentIndex = states.indexOf(mockRoverState.rover_state as any);
+    const currentIndex = states.indexOf(mockRoverState.rover_state as 'TRANSIT' | 'DEPLOYMENT' | 'INTERROGATION' | 'RETRACTION');
     const nextState = states[(currentIndex + 1) % states.length];
 
-    // Offline fallback simulation follows the canonical contract: the probe is
-    // up in TRANSIT/DEPLOYMENT and down from INTERROGATION onward.
     const probeDown = nextState === 'INTERROGATION' || nextState === 'RETRACTION';
     mockRoverState = {
       ...mockRoverState,
@@ -175,14 +148,17 @@ export const apiService = {
     return mockRoverState;
   },
 
+  runSimulatorMission: async (): Promise<{ completed: boolean; reason: string; steps: number; samples: string[]; status: RoverSimulatorStatus }> => {
+    if (forceMockMode) {
+      return { completed: true, reason: 'MOCK_SIMULATION', steps: 32, samples: [], status: mockRoverState };
+    }
+    return fetchBackendJson('/api/simulator/run_mission', { method: 'POST' });
+  },
+
   resetSimulator: async (): Promise<RoverSimulatorStatus> => {
-    if (!forceMockMode && isBackendReachable) {
-      try {
-        const res = await fetch(`${API_BASE_URL}/api/simulator/reset`, { method: 'POST' });
-        if (res.ok) return await apiService.getSimulatorStatus();
-      } catch (_e) {
-        console.warn('Backend simulator reset call failed');
-      }
+    if (!forceMockMode) {
+      await fetchBackendJson('/api/simulator/reset', { method: 'POST' });
+      return apiService.getSimulatorStatus();
     }
     mockRoverState = {
       ...MOCK_ROVER_STATUS,
@@ -201,13 +177,9 @@ export const apiService = {
   },
 
   estopSimulator: async (): Promise<RoverSimulatorStatus> => {
-    if (!forceMockMode && isBackendReachable) {
-      try {
-        const res = await fetch(`${API_BASE_URL}/api/simulator/estop`, { method: 'POST' });
-        if (res.ok) return await apiService.getSimulatorStatus();
-      } catch (_e) {
-        console.warn('Backend E-Stop call failed');
-      }
+    if (!forceMockMode) {
+      await fetchBackendJson('/api/simulator/estop', { method: 'POST' });
+      return apiService.getSimulatorStatus();
     }
     mockRoverState = {
       ...mockRoverState,

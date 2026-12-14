@@ -36,38 +36,51 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigate }) => {
   const [samples, setSamples] = useState<SoilObservation[]>([]);
   const [roverStatus, setRoverStatus] = useState<RoverSimulatorStatus | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
-
-  const fetchData = async () => {
-    setLoading(true);
-    try {
-      const [sumRes, telemetryRes, roverRes] = await Promise.all([
-        apiService.getSummary(),
-        apiService.getTelemetry(10),
-        apiService.getSimulatorStatus()
-      ]);
-      setSummary(sumRes);
-      setSamples(telemetryRes);
-      setRoverStatus(roverRes);
-    } catch (e) {
-      console.error('Error fetching dashboard summary:', e);
-    } finally {
-      setLoading(false);
-    }
-  };
+  const [error, setError] = useState<string>('');
 
   useEffect(() => {
-    fetchData();
-    const interval = setInterval(fetchData, 4000);
-    return () => clearInterval(interval);
+    let active = true;
+    const fetchData = async () => {
+      try {
+        const [sumRes, telemetryRes, roverRes] = await Promise.all([
+          apiService.getSummary(),
+          apiService.getTelemetry(10),
+          apiService.getSimulatorStatus()
+        ]);
+        if (!active) return;
+        setSummary(sumRes);
+        setSamples(telemetryRes);
+        setRoverStatus(roverRes);
+        setError('');
+      } catch (e) {
+        if (!active) return;
+        setError(e instanceof Error ? e.message : 'Backend unavailable');
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
+    void fetchData();
+    const interval = setInterval(() => void fetchData(), 4000);
+    return () => { active = false; clearInterval(interval); };
   }, []);
 
-  if (loading && !summary) {
+  if (loading && !summary && !error) {
     return (
       <div className="flex items-center justify-center h-96">
         <div className="flex flex-col items-center space-y-3">
           <div className="w-8 h-8 border-4 border-emerald-500 border-t-transparent rounded-full animate-spin" />
           <p className="text-sm font-mono text-slate-400">Loading Precision Sericulture Telemetry...</p>
         </div>
+      </div>
+    );
+  }
+
+  if (error && !summary) {
+    return (
+      <div className="glass-panel p-6 rounded-2xl border border-rose-500/40 bg-rose-500/10 text-rose-200 space-y-2">
+        <p className="font-bold text-sm">Backend Disconnected — No Fake Live Data Displayed</p>
+        <p className="text-xs text-rose-300 font-mono">{error}</p>
+        <p className="text-xs text-slate-400">Start FastAPI on port 8000 or enable Mock Mode from the top header to preview offline data.</p>
       </div>
     );
   }

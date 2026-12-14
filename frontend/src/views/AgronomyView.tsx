@@ -22,17 +22,26 @@ import {
 export const AgronomyView: React.FC = () => {
   const [summary, setSummary] = useState<PlantationSummary | null>(null);
   const [samples, setSamples] = useState<SoilObservation[]>([]);
+  const [error, setError] = useState<string>('');
 
   useEffect(() => {
+    let active = true;
     const load = async () => {
-      const [sumRes, telemetryRes] = await Promise.all([
-        apiService.getSummary(),
-        apiService.getTelemetry(10)
-      ]);
-      setSummary(sumRes);
-      setSamples(telemetryRes);
+      try {
+        const [sumRes, telemetryRes] = await Promise.all([
+          apiService.getSummary(),
+          apiService.getTelemetry(10)
+        ]);
+        if (!active) return;
+        setSummary(sumRes);
+        setSamples(telemetryRes);
+        setError('');
+      } catch (e) {
+        if (active) setError(e instanceof Error ? e.message : 'Unable to load agronomy data');
+      }
     };
-    load();
+    void load();
+    return () => { active = false; };
   }, []);
 
   const chartData = samples.slice(0, 8).map(s => ({
@@ -66,6 +75,12 @@ export const AgronomyView: React.FC = () => {
           <span className="text-slate-300">Target Crop: <strong className="text-emerald-400">Morus alba (V1 / Victory-1 Mulberry)</strong></span>
         </div>
       </div>
+
+      {error && (
+        <div className="glass-panel p-4 rounded-xl border border-rose-500/40 bg-rose-500/10 text-rose-200 text-xs font-mono">
+          Backend disconnected ({error}). Start FastAPI or enable Mock Mode to preview offline agronomy data.
+        </div>
+      )}
 
       {/* Target Baseline Cards */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">

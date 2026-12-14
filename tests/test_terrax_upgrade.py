@@ -11,6 +11,8 @@ from backend.app.database.connection import Base, get_db
 from backend.app.schemas.telemetry import SoilTelemetryBase
 from backend.app.services.agronomy_service import AgronomyEngine
 from backend.app.services.hardware_bridge import GNSSFix, HardwareBridge, ZTS3002Reading, modbus_crc16
+from backend.app.services.hardware_interface import RealGPS, RealModbusSoilSensor
+from backend.app.services.modbus_decoder import ZTS3002ModbusDecoder
 
 
 @pytest.fixture
@@ -123,3 +125,14 @@ def test_hardware_bridge_safety_and_modbus_crc():
     assert reading.ec == 0.65
     assert reading.ph == 6.8
     assert reading.nitrogen == 240.0
+
+    # Corrupt Modbus hex must raise ValueError instead of returning fake defaults
+    decoder = ZTS3002ModbusDecoder()
+    with pytest.raises(ValueError):
+        decoder.decode_hex_payload("01 03 0E 01C2 0109 02EE 0044 0118 006E 0078 DEAD")
+
+    # Real hardware placeholders must refuse to emit fake data when disabled
+    with pytest.raises(RuntimeError):
+        RealGPS().read_coordinates()
+    with pytest.raises(RuntimeError):
+        RealModbusSoilSensor().read_soil_parameters(11.39, 77.73)
