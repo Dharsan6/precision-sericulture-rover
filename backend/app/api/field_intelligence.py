@@ -218,6 +218,7 @@ class PestObservationModel(Base):
     jurisdiction = Column(String, nullable=True)
     label_requirements = Column(String, nullable=True)
     treatment_restrictions = Column(String, nullable=True)
+    documented_dosage = Column(String, nullable=True)
 
 
 class PestObservationInput(BaseModel):
@@ -278,7 +279,8 @@ def list_pest_observations(mission_id: str = Query(min_length=1, max_length=100)
          "jurisdiction": p.jurisdiction,
          "label_requirements": p.label_requirements,
          "treatment_restrictions": p.treatment_restrictions,
-         "pesticide_dose": None,
+         "documented_dosage": p.documented_dosage if p.diagnosis_verified else None,
+         "pesticide_dose": p.documented_dosage if p.diagnosis_verified else None,
          "status": "AWAITING_EXPERT_DIAGNOSIS" if not p.diagnosis_verified else "EXPERT_REVIEWED"}
         for p in entries
     ]
@@ -290,6 +292,7 @@ class PestReviewInput(BaseModel):
     jurisdiction: Optional[str] = Field(default=None, max_length=200)
     label_requirements: Optional[str] = Field(default=None, max_length=500)
     treatment_restrictions: Optional[str] = Field(default=None, max_length=500)
+    documented_dosage: Optional[str] = Field(default=None, max_length=255)
 
 
 @router.patch("/pest-observations/{obs_id}/review")
@@ -306,6 +309,7 @@ def review_pest_observation(obs_id: int, payload: PestReviewInput,
     item.jurisdiction = payload.jurisdiction
     item.label_requirements = payload.label_requirements
     item.treatment_restrictions = payload.treatment_restrictions
+    item.documented_dosage = payload.documented_dosage if payload.diagnosis_verified else None
     db.commit()
     return {
         "id": item.id,
@@ -315,6 +319,7 @@ def review_pest_observation(obs_id: int, payload: PestReviewInput,
         "jurisdiction": item.jurisdiction,
         "label_requirements": item.label_requirements,
         "treatment_restrictions": item.treatment_restrictions,
+        "documented_dosage": item.documented_dosage,
         "status": "EXPERT_REVIEWED" if item.diagnosis_verified else "AWAITING_EXPERT_DIAGNOSIS",
     }
 
@@ -404,10 +409,14 @@ def field_overview(
 
     rover = None
     track = []
+    logs = []
+    active_waypoint_id = None
     connection = "SIMULATION" if mode == "SIMULATED" else "NOT_CONNECTED"
     if mode == "SIMULATED" and mission_id == sim_instance.mission_id:
         status = sim_instance.get_status()
         gps = status["gps"]
+        active_waypoint_id = status["current_waypoint"]["id"] if status.get("current_waypoint") else None
+        logs = status.get("logs", [])
         rover = {
             "latitude": gps["latitude"], "longitude": gps["longitude"],
             "heading_deg": gps.get("heading_deg", 0.0),
@@ -416,6 +425,7 @@ def field_overview(
             "horizontal_accuracy_m": None,
             "rover_state": status["rover_state"],
             "waypoint_index": status["waypoint_index"],
+            "active_waypoint_id": active_waypoint_id,
             "battery_soc": status["hardware"]["battery_soc"],
             "timestamp": status.get("timestamp"),
             "source": "SIMULATED",
@@ -451,9 +461,26 @@ def field_overview(
 
     completed_count = sum(c["status"] == "SAMPLED" for c in checkpoints)
     total_count = len(checkpoints)
+    field_boundary = None
+    if mode == "SIMULATED" and mission_id == sim_instance.mission_id and checkpoints:
+        lats = [c["latitude"] for c in checkpoints]
+        lons = [c["longitude"] for c in checkpoints]
+        pad = 0.00022
+        field_boundary = {
+            "label": "Simulated Demonstration Plantation Boundary (Not Surveyed)",
+            "source": "SIMULATED",
+            "polygon": [
+                [min(lats) - pad, min(lons) - pad],
+                [max(lats) + pad, min(lons) - pad],
+                [max(lats) + pad, max(lons) + pad],
+                [min(lats) - pad, max(lons) + pad],
+            ],
+        }
     return {
         "mission_id": mission_id, "mode": mode, "connection": connection,
-        "rover": rover, "track": track,
+        "rover": rover, "track": track, "logs": logs,
+        "active_waypoint_id": active_waypoint_id,
+        "field_boundary": field_boundary,
         "waypoints": checkpoints, "observations": observations,
         "targets": agronomy_engine.targets,
         "summary": {
@@ -575,6 +602,83 @@ def checkpoint_diagnosis(
         findings.append(f"Potassium shortfall of {analysis.k_deficiency:.1f} against configured target ({agronomy_engine.targets['k']}).")
     if missing_fields:
         findings.append(f"Unmeasured sensor fields (no mock substitution displayed): {', '.join(missing_fields)}.")
+    attention_params = []
+    if analysis.ph_status != "OPTIMAL":
+        attention_params.append(f"pH ({analysis.ph_status})")
+    if analysis.ec_status == "HIGH":
+        attention_params.append("EC (HIGH salinity)")
+    if analysis.n_deficiency > 0:
+        attention_params.append("Nitrogen deficit")
+    if analysis.p_deficiency > 0:
+        attention_params.append("Phosphorus deficit")
+    if analysis.k_deficiency > 0:
+        attention_params.append("Potassium deficit")
+
+    diagnosis_summary = {
+        "overall_condition": analysis.overall_soil_status,
+        "attention_parameters": attention_params or ["All configured thresholds met"],
+        "implications": (
+            "Optimal baseline parameters for Morus alba growth under configured targets."
+            if not attention_params else
+            "Nutrient shortfalls or pH/EC imbalances may limit mulberry leaf biomass and nutrient uptake."
+        ),
+        "priority": "HIGH" if analysis.overall_soil_status == "SEVERE_DEFICIENCY" else ("MODERATE" if attention_params else "LOW"),
+        "next_step": "Verify with composite laboratory soil analysis and agronomist review before applying amendments." if attention_params else "Continue routine checkpoint monitoring.",
+        "confidence_note": "Algorithmic interpretation from recorded sensor/simulated values; not a laboratory-confirmed diagnosis.",
+    }
+
+    dosage_status = "CALIBRATED_DERIVED" if calibrated_npk else "PRELIMINARY_RESEARCH_ESTIMATE"
+    amendment_rows = [
+        {
+            "amendment": "Urea (46% N)",
+            "condition": f"N shortfall {analysis.n_deficiency:.1f}" if analysis.n_deficiency > 0 else "N sufficient",
+            "treatment": "Split nitrogen top-dressing if deficiency confirmed" if analysis.n_deficiency > 0 else "No Urea needed",
+            "quantity": f"{analysis.urea_requirement:.1f} kg/ha" if (calibrated_npk and analysis.urea_requirement > 0) else ("0.0 kg/ha" if analysis.urea_requirement == 0 else f"~{analysis.urea_requirement:.1f} kg/ha (uncalibrated)"),
+            "basis": "N_shortfall / 0.46" + (" (calibrated mg/kg->kg/ha)" if calibrated_npk else " (raw reading vs kg/ha target)"),
+            "validation_status": dosage_status if analysis.urea_requirement > 0 else "NOT_REQUIRED",
+        },
+        {
+            "amendment": "SSP (16% P2O5)",
+            "condition": f"P shortfall {analysis.p_deficiency:.1f}" if analysis.p_deficiency > 0 else "P sufficient",
+            "treatment": "Basal phosphorus application if confirmed" if analysis.p_deficiency > 0 else "No SSP needed",
+            "quantity": f"{analysis.ssp_requirement:.1f} kg/ha" if (calibrated_npk and analysis.ssp_requirement > 0) else ("0.0 kg/ha" if analysis.ssp_requirement == 0 else f"~{analysis.ssp_requirement:.1f} kg/ha (uncalibrated)"),
+            "basis": "(P_shortfall * 2.291) / 0.16 (elemental P->P2O5)",
+            "validation_status": dosage_status if analysis.ssp_requirement > 0 else "NOT_REQUIRED",
+        },
+        {
+            "amendment": "MOP (60% K2O)",
+            "condition": f"K shortfall {analysis.k_deficiency:.1f}" if analysis.k_deficiency > 0 else "K sufficient",
+            "treatment": "Potash application if confirmed" if analysis.k_deficiency > 0 else "No MOP needed",
+            "quantity": f"{analysis.mop_requirement:.1f} kg/ha" if (calibrated_npk and analysis.mop_requirement > 0) else ("0.0 kg/ha" if analysis.mop_requirement == 0 else f"~{analysis.mop_requirement:.1f} kg/ha (uncalibrated)"),
+            "basis": "(K_shortfall * 1.205) / 0.60 (elemental K->K2O)",
+            "validation_status": dosage_status if analysis.mop_requirement > 0 else "NOT_REQUIRED",
+        },
+        {
+            "amendment": "Farmyard Manure (FYM)",
+            "condition": f"Organic carbon: {sample.organic_carbon:.2f}%" if sample.organic_carbon is not None else "Organic carbon not measured",
+            "treatment": "Incorporate composted FYM to support soil organic matter",
+            "quantity": f"{analysis.fym_requirement:.1f} t/ha (baseline guide)" if sample.organic_carbon is not None else "Unavailable pending OC lab test",
+            "basis": "Mulberry organic matter baseline; requires lab OC verification",
+            "validation_status": "REQUIRES_LAB_VALIDATION",
+        },
+        {
+            "amendment": "pH Amendment (Lime / Gypsum)",
+            "condition": f"pH {sample.ph:.2f} ({analysis.ph_status})",
+            "treatment": "Agricultural Lime (CaCO3)" if analysis.ph_status == "LOW" else ("Gypsum + drainage flushing" if analysis.ph_status == "HIGH" else "No pH amendment needed"),
+            "quantity": "Unavailable (buffer pH / ESP test required)" if analysis.ph_status != "OPTIMAL" else "0.0 t/ha",
+            "basis": "pH alone cannot safely determine lime or gypsum tonnage",
+            "validation_status": "REQUIRES_LAB_BUFFER_TEST" if analysis.ph_status != "OPTIMAL" else "NOT_REQUIRED",
+        },
+        {
+            "amendment": "Biofertilizers (Azotobacter + PSB)",
+            "condition": "Microbial nutrient mobilization support",
+            "treatment": analysis.bio_fertilizer_notes,
+            "quantity": "Standard CSRTI carrier mix (confirm locally)",
+            "basis": "CSRTI Morus alba bio-inoculant practice",
+            "validation_status": "AGRONOMIST_REVIEW",
+        },
+    ]
+
     return {
         "sample_id": sample_id, "mission_id": sample.mission_id,
         "timestamp": sample.timestamp.isoformat() if sample.timestamp else None,
@@ -587,6 +691,8 @@ def checkpoint_diagnosis(
         "soil_health_methodology": "Weighted 0-100 index: NPK adequacy (40 pts) + pH optimality 6.5-7.5 (20 pts) + EC <0.9 dS/m (15 pts) + Moisture 40-55% (15 pts) + Organic Carbon (10 pts).",
         "targets": agronomy_engine.targets,
         "findings": findings,
+        "diagnosis_summary": diagnosis_summary,
+        "amendment_recommendations": amendment_rows,
         "analysis": analysis.model_dump(mode="json"),
         "recommendations": {
             "nutrients": [

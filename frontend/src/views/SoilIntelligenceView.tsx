@@ -69,6 +69,22 @@ type Diagnosis = {
   soil_health_methodology?: string;
   targets: Record<string, number>;
   findings?: string[];
+  diagnosis_summary?: {
+    overall_condition: string;
+    attention_parameters: string[];
+    implications: string;
+    priority: string;
+    next_step: string;
+    confidence_note: string;
+  };
+  amendment_recommendations?: {
+    amendment: string;
+    condition: string;
+    treatment: string;
+    quantity: string;
+    basis: string;
+    validation_status: string;
+  }[];
   analysis: {
     ph_status: string;
     ec_status: string;
@@ -104,6 +120,7 @@ type PestObs = {
   jurisdiction?: string | null;
   label_requirements?: string | null;
   treatment_restrictions?: string | null;
+  documented_dosage?: string | null;
   status: string;
 };
 
@@ -142,6 +159,8 @@ export function SoilIntelligenceView() {
   const [pestNotice, setPestNotice] = useState('');
   const [bulkDensity, setBulkDensity] = useState('');
   const [sampleDepth, setSampleDepth] = useState('');
+  const [compareAId, setCompareAId] = useState('');
+  const [compareBId, setCompareBId] = useState('');
 
   useEffect(() => {
     fetch(API + '/api/missions')
@@ -252,6 +271,19 @@ export function SoilIntelligenceView() {
     { nutrient: 'Nitrogen (N)', Measured: activeDiagnosis.measured.nitrogen ?? 0, Target: activeDiagnosis.targets.n },
     { nutrient: 'Phosphorus (P)', Measured: activeDiagnosis.measured.phosphorus ?? 0, Target: activeDiagnosis.targets.p },
     { nutrient: 'Potassium (K)', Measured: activeDiagnosis.measured.potassium ?? 0, Target: activeDiagnosis.targets.k },
+  ] : [];
+
+  const sampledHistory = history.filter(h => h.status === 'SAMPLED');
+  const effCompareA = compareAId || sampledHistory[0]?.checkpoint_id || '';
+  const effCompareB = compareBId || sampledHistory[Math.min(4, Math.max(0, sampledHistory.length - 1))]?.checkpoint_id || '';
+  const cpA = sampledHistory.find(h => h.checkpoint_id === effCompareA) || null;
+  const cpB = sampledHistory.find(h => h.checkpoint_id === effCompareB) || null;
+  const compareChartData = cpA && cpB ? [
+    { metric: 'N', [cpA.checkpoint_id]: cpA.nitrogen ?? 0, [cpB.checkpoint_id]: cpB.nitrogen ?? 0 },
+    { metric: 'P', [cpA.checkpoint_id]: cpA.phosphorus ?? 0, [cpB.checkpoint_id]: cpB.phosphorus ?? 0 },
+    { metric: 'K', [cpA.checkpoint_id]: cpA.potassium ?? 0, [cpB.checkpoint_id]: cpB.potassium ?? 0 },
+    { metric: 'Moisture %', [cpA.checkpoint_id]: cpA.moisture ?? 0, [cpB.checkpoint_id]: cpB.moisture ?? 0 },
+    { metric: 'Health', [cpA.checkpoint_id]: cpA.soil_health_index ?? 0, [cpB.checkpoint_id]: cpB.soil_health_index ?? 0 },
   ] : [];
 
   return (
@@ -567,6 +599,89 @@ export function SoilIntelligenceView() {
         </div>
       )}
 
+      {activeDiagnosis?.amendment_recommendations && (
+        <section className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
+          <h3 className="font-bold text-lg flex items-center gap-2">
+            <Sprout className="text-emerald-400" size={18} /> Site-Specific Nutrient & Amendment Recommendations — {selected?.checkpoint_id}
+          </h3>
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs text-left">
+              <thead className="text-slate-400 border-b border-slate-700 uppercase">
+                <tr>
+                  <th className="py-2">Nutrient / Amendment</th>
+                  <th>Observed Condition</th>
+                  <th>Possible Treatment</th>
+                  <th>Estimated Quantity</th>
+                  <th>Evidence & Calculation Basis</th>
+                  <th>Validation Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {activeDiagnosis.amendment_recommendations.map(row => (
+                  <tr key={row.amendment} className="border-b border-slate-800/80">
+                    <td className="py-2.5 font-semibold text-slate-200">{row.amendment}</td>
+                    <td className="text-slate-300">{row.condition}</td>
+                    <td className="text-slate-300">{row.treatment}</td>
+                    <td className="font-mono text-emerald-300">{row.quantity}</td>
+                    <td className="text-slate-400">{row.basis}</td>
+                    <td>
+                      <span className="px-2 py-0.5 rounded bg-slate-800 text-amber-300 font-semibold">
+                        {row.validation_status}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {sampledHistory.length >= 2 && cpA && cpB && (
+        <section className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h3 className="font-bold text-lg">Compare Checkpoints</h3>
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <select value={effCompareA} onChange={e => setCompareAId(e.target.value)} className="bg-slate-950 border border-slate-700 rounded px-2 py-1 text-slate-200">
+                {sampledHistory.map(h => <option key={h.checkpoint_id} value={h.checkpoint_id}>{h.checkpoint_id} ({h.sample_id})</option>)}
+              </select>
+              <span className="text-slate-400">vs</span>
+              <select value={effCompareB} onChange={e => setCompareBId(e.target.value)} className="bg-slate-950 border border-slate-700 rounded px-2 py-1 text-slate-200">
+                {sampledHistory.map(h => <option key={h.checkpoint_id} value={h.checkpoint_id}>{h.checkpoint_id} ({h.sample_id})</option>)}
+              </select>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="h-56 bg-slate-950/60 border border-slate-800 rounded-xl p-3">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={compareChartData}>
+                  <XAxis dataKey="metric" stroke="#94a3b8" fontSize={11} />
+                  <YAxis stroke="#94a3b8" fontSize={11} />
+                  <Tooltip contentStyle={{ backgroundColor: '#0f172a', borderColor: '#334155', fontSize: 12 }} />
+                  <Legend wrapperStyle={{ fontSize: 11 }} />
+                  <Bar dataKey={cpA.checkpoint_id} fill="#10b981" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey={cpB.checkpoint_id} fill="#38bdf8" radius={[4, 4, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+            <div className="overflow-x-auto bg-slate-950/60 border border-slate-800 rounded-xl p-3">
+              <table className="w-full text-xs text-left">
+                <thead className="text-slate-400 border-b border-slate-700">
+                  <tr><th className="py-2">Parameter</th><th>{cpA.checkpoint_id}</th><th>{cpB.checkpoint_id}</th></tr>
+                </thead>
+                <tbody>
+                  <tr className="border-b border-slate-800"><td className="py-2">pH</td><td className="font-mono">{fmt(cpA.ph)}</td><td className="font-mono">{fmt(cpB.ph)}</td></tr>
+                  <tr className="border-b border-slate-800"><td className="py-2">EC (dS/m)</td><td className="font-mono">{fmt(cpA.ec)}</td><td className="font-mono">{fmt(cpB.ec)}</td></tr>
+                  <tr className="border-b border-slate-800"><td className="py-2">Moisture (%)</td><td className="font-mono">{fmt(cpA.moisture)}</td><td className="font-mono">{fmt(cpB.moisture)}</td></tr>
+                  <tr className="border-b border-slate-800"><td className="py-2">N / P / K</td><td className="font-mono">{`${Math.round(cpA.nitrogen ?? 0)} / ${Math.round(cpA.phosphorus ?? 0)} / ${Math.round(cpA.potassium ?? 0)}`}</td><td className="font-mono">{`${Math.round(cpB.nitrogen ?? 0)} / ${Math.round(cpB.phosphorus ?? 0)} / ${Math.round(cpB.potassium ?? 0)}`}</td></tr>
+                  <tr><td className="py-2">Soil Status</td><td className="text-emerald-300 font-semibold">{cpA.overall_soil_status || '—'}</td><td className="text-sky-300 font-semibold">{cpB.overall_soil_status || '—'}</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      )}
+
       {/* Spatial ML Soil Map & Pest Guidance */}
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-5">
         <section className="xl:col-span-2 bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
@@ -614,7 +729,7 @@ export function SoilIntelligenceView() {
           </h3>
           <div className="bg-slate-950 border border-amber-500/30 rounded-xl p-3 text-xs space-y-1.5">
             <p className="font-semibold text-amber-300 flex items-center gap-1.5">
-              <ShieldAlert size={14} /> No pesticide recommendation without verified diagnosis
+              <ShieldAlert size={14} /> Unable to recommend pesticide quantity without a verified pest or disease diagnosis.
             </p>
             <p className="text-slate-400">
               {pestGuidance?.reason || 'Soil pH, EC and NPK cannot identify pests or prescribe safe pesticide rates.'}
@@ -637,6 +752,7 @@ export function SoilIntelligenceView() {
                   <p className="text-slate-300">{obs.symptoms}</p>
                   {obs.suspected_pest && <p className="text-slate-400">Suspected: {obs.suspected_pest}</p>}
                   {obs.agronomist_review && <p className="text-emerald-300">Review: {obs.agronomist_review}</p>}
+                  {obs.documented_dosage && <p className="text-emerald-200 font-mono">Documented dosage: {obs.documented_dosage}</p>}
                   {(obs.jurisdiction || obs.label_requirements || obs.treatment_restrictions) && (
                     <p className="text-[11px] text-sky-300">
                       {[obs.jurisdiction, obs.label_requirements, obs.treatment_restrictions].filter(Boolean).join(' · ')}

@@ -182,3 +182,19 @@ def test_calibration_query_and_pytorch_mlp_alias(isolated_client):
     mlp_res = isolated_client.get("/api/predictions?model_type=PyTorchMLP")
     assert mlp_res.status_code == 200
     assert "predictions" in mlp_res.json()
+
+
+def test_field_overview_boundary_and_diagnosis_summary(isolated_client):
+    isolated_client.post("/api/simulator/reset")
+    isolated_client.post("/api/simulator/run_mission")
+    ov = isolated_client.get("/api/field/overview?mission_id=M001&mode=SIMULATED").json()
+    assert ov["field_boundary"] is not None
+    assert len(ov["field_boundary"]["polygon"]) == 4
+    assert ov["summary"]["progress_pct"] == 100.0
+    assert isinstance(ov["logs"], list) and len(ov["logs"]) > 0
+
+    sample_id = ov["waypoints"][0]["sample_id"]
+    diag = isolated_client.get(f"/api/field/checkpoints/{sample_id}").json()
+    assert "diagnosis_summary" in diag
+    assert len(diag["amendment_recommendations"]) == 6
+    assert any(r["amendment"].startswith("pH Amendment") for r in diag["amendment_recommendations"])

@@ -42,6 +42,7 @@ def run_idempotent_migrations() -> None:
             ("jurisdiction", "VARCHAR(200)"),
             ("label_requirements", "VARCHAR(500)"),
             ("treatment_restrictions", "VARCHAR(500)"),
+            ("documented_dosage", "VARCHAR(255)"),
         ],
     }
     with engine.connect() as conn:
