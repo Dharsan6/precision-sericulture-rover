@@ -56,6 +56,17 @@ type Diagnosis = {
   coordinates?: { latitude: number; longitude: number };
   measured: Record<string, number | null>;
   missing_fields?: string[];
+  calibrated_npk?: {
+    bulk_density_g_cm3: number;
+    sample_depth_cm: number;
+    conversion_factor: number;
+    nitrogen_kg_ha: number;
+    phosphorus_kg_ha: number;
+    potassium_kg_ha: number;
+    status: string;
+  } | null;
+  soil_health_index?: number | null;
+  soil_health_methodology?: string;
   targets: Record<string, number>;
   findings?: string[];
   analysis: {
@@ -70,6 +81,7 @@ type Diagnosis = {
   };
   recommendations: {
     nutrients: { name: string; amount_kg_ha: number }[];
+    dosage_basis?: string;
     pesticides: string[];
     pesticide_status: string;
     pesticide_reason: string;
@@ -81,11 +93,17 @@ type PestObs = {
   id: number;
   checkpoint_id: string;
   observed_at?: string | null;
+  crop_variety?: string | null;
   crop_stage: string;
   symptoms: string;
   suspected_pest: string | null;
+  photo_url?: string | null;
+  diagnosis_status?: string;
   diagnosis_verified: boolean;
   agronomist_review?: string | null;
+  jurisdiction?: string | null;
+  label_requirements?: string | null;
+  treatment_restrictions?: string | null;
   status: string;
 };
 
@@ -122,6 +140,8 @@ export function SoilIntelligenceView() {
   const [suspectedPest, setSuspectedPest] = useState('');
   const [pestToken, setPestToken] = useState('');
   const [pestNotice, setPestNotice] = useState('');
+  const [bulkDensity, setBulkDensity] = useState('');
+  const [sampleDepth, setSampleDepth] = useState('');
 
   useEffect(() => {
     fetch(API + '/api/missions')
@@ -170,12 +190,20 @@ export function SoilIntelligenceView() {
     const sampleId = selected?.sample_id;
     if (!sampleId) return;
     let active = true;
-    fetch(`${API}/api/field/checkpoints/${encodeURIComponent(sampleId)}`)
+    const params = new URLSearchParams();
+    const bd = Number(bulkDensity);
+    const sd = Number(sampleDepth);
+    if (bulkDensity && sampleDepth && bd >= 0.8 && bd <= 2.2 && sd >= 5 && sd <= 50) {
+      params.set('bulk_density_g_cm3', String(bd));
+      params.set('sample_depth_cm', String(sd));
+    }
+    const qs = params.toString();
+    fetch(`${API}/api/field/checkpoints/${encodeURIComponent(sampleId)}${qs ? `?${qs}` : ''}`)
       .then(r => { if (!r.ok) throw new Error('Diagnosis unavailable'); return r.json(); })
       .then(d => { if (active) setDiagnosis(d as Diagnosis); })
       .catch(e => { if (active) setError(String(e)); });
     return () => { active = false; };
-  }, [selected?.sample_id]);
+  }, [selected?.sample_id, bulkDensity, sampleDepth]);
 
   useEffect(() => {
     let active = true;
@@ -351,18 +379,41 @@ export function SoilIntelligenceView() {
                     <th>Measured</th>
                     <th>Configured Target</th>
                     <th>Status</th>
+                    <th>Explanation</th>
                   </tr>
                 </thead>
                 <tbody>
                   {METRIC_ROWS.map(row => {
                     const val = activeDiagnosis.measured[row.key];
                     let badge = 'RECORDED';
+                    let explanation = val == null ? 'Not measured by probe; no mock value substituted.' : 'Recorded telemetry value.';
                     if (val == null) badge = 'NOT MEASURED';
-                    else if (row.key === 'ph') badge = activeDiagnosis.analysis.ph_status;
-                    else if (row.key === 'ec') badge = activeDiagnosis.analysis.ec_status;
-                    else if (row.key === 'nitrogen') badge = activeDiagnosis.analysis.n_deficiency > 0 ? `DEFICIT (${activeDiagnosis.analysis.n_deficiency.toFixed(1)})` : 'SUFFICIENT';
-                    else if (row.key === 'phosphorus') badge = activeDiagnosis.analysis.p_deficiency > 0 ? `DEFICIT (${activeDiagnosis.analysis.p_deficiency.toFixed(1)})` : 'SUFFICIENT';
-                    else if (row.key === 'potassium') badge = activeDiagnosis.analysis.k_deficiency > 0 ? `DEFICIT (${activeDiagnosis.analysis.k_deficiency.toFixed(1)})` : 'SUFFICIENT';
+                    else if (row.key === 'ph') {
+                      badge = activeDiagnosis.analysis.ph_status;
+                      explanation = badge === 'OPTIMAL'
+                        ? 'Within optimal Morus alba pH range (6.5–7.5).'
+                        : badge === 'LOW'
+                          ? 'Acidic soil; consult lab buffer test before lime dosing.'
+                          : 'Alkaline soil; consult lab salinity/ESP test before gypsum.';
+                    } else if (row.key === 'ec') {
+                      badge = activeDiagnosis.analysis.ec_status;
+                      explanation = badge === 'HIGH' ? 'Elevated salinity (>= 1.0 dS/m) may stress mulberry roots.' : 'Normal electrical conductivity for mulberry.';
+                    } else if (row.key === 'nitrogen') {
+                      badge = activeDiagnosis.analysis.n_deficiency > 0 ? `DEFICIT (${activeDiagnosis.analysis.n_deficiency.toFixed(1)})` : 'SUFFICIENT';
+                      explanation = activeDiagnosis.analysis.n_deficiency > 0 ? `Shortfall of ${activeDiagnosis.analysis.n_deficiency.toFixed(1)} vs target (raw mg/kg unless calibrated).` : 'Meets configured N target.';
+                    } else if (row.key === 'phosphorus') {
+                      badge = activeDiagnosis.analysis.p_deficiency > 0 ? `DEFICIT (${activeDiagnosis.analysis.p_deficiency.toFixed(1)})` : 'SUFFICIENT';
+                      explanation = activeDiagnosis.analysis.p_deficiency > 0 ? `Shortfall of ${activeDiagnosis.analysis.p_deficiency.toFixed(1)}; SSP uses P->P2O5 x2.291.` : 'Meets configured P target.';
+                    } else if (row.key === 'potassium') {
+                      badge = activeDiagnosis.analysis.k_deficiency > 0 ? `DEFICIT (${activeDiagnosis.analysis.k_deficiency.toFixed(1)})` : 'SUFFICIENT';
+                      explanation = activeDiagnosis.analysis.k_deficiency > 0 ? `Shortfall of ${activeDiagnosis.analysis.k_deficiency.toFixed(1)}; MOP uses K->K2O x1.205.` : 'Meets configured K target.';
+                    } else if (row.key === 'moisture') {
+                      explanation = 'Volumetric/sensor moisture; no fixed universal target configured.';
+                    } else if (row.key === 'temperature') {
+                      explanation = 'Soil root-zone temperature; monitor extremes.';
+                    } else if (row.key === 'organic_carbon') {
+                      explanation = 'Requires laboratory soil organic carbon verification.';
+                    }
                     return (
                       <tr key={row.key} className="border-b border-slate-800/80">
                         <td className="py-2.5 font-medium text-slate-200">{row.label}</td>
@@ -378,6 +429,7 @@ export function SoilIntelligenceView() {
                             {badge}
                           </span>
                         </td>
+                        <td className="text-xs text-slate-400">{explanation}</td>
                       </tr>
                     );
                   })}
@@ -430,6 +482,76 @@ export function SoilIntelligenceView() {
                 </p>
               </div>
             </div>
+            {activeDiagnosis.soil_health_methodology && (
+              <p className="text-[11px] text-slate-400 bg-slate-950/60 border border-slate-800 rounded-lg p-2.5">
+                {activeDiagnosis.soil_health_methodology}
+              </p>
+            )}
+
+            {/* pH & EC Status Visualizations */}
+            <div className="space-y-2 text-xs bg-slate-950/60 border border-slate-800 rounded-xl p-3">
+              <div>
+                <div className="flex justify-between mb-1">
+                  <span className="text-slate-400">pH ({fmt(activeDiagnosis.measured.ph)}) · Target 6.5–7.5</span>
+                  <span className="text-emerald-300 font-semibold">{activeDiagnosis.analysis.ph_status}</span>
+                </div>
+                <div className="w-full h-2 bg-slate-800 rounded-full overflow-hidden">
+                  <div
+                    className={`h-2 ${activeDiagnosis.analysis.ph_status === 'OPTIMAL' ? 'bg-emerald-500' : 'bg-amber-500'}`}
+                    style={{ width: `${Math.min(100, Math.max(5, ((activeDiagnosis.measured.ph ?? 7) / 14) * 100))}%` }}
+                  />
+                </div>
+              </div>
+              <div>
+                <div className="flex justify-between mb-1">
+                  <span className="text-slate-400">EC ({fmt(activeDiagnosis.measured.ec)} dS/m) · Target &lt; 1.0</span>
+                  <span className="text-sky-300 font-semibold">{activeDiagnosis.analysis.ec_status}</span>
+                </div>
+                <div className="w-full h-2 bg-slate-800 rounded-full overflow-hidden">
+                  <div
+                    className={`h-2 ${activeDiagnosis.analysis.ec_status === 'NORMAL' ? 'bg-sky-500' : 'bg-rose-500'}`}
+                    style={{ width: `${Math.min(100, Math.max(5, ((activeDiagnosis.measured.ec ?? 0) / 2.5) * 100))}%` }}
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Optional Lab Calibration Inputs */}
+            <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-3 space-y-2 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-slate-300">Optional Lab Calibration (mg/kg → kg/ha)</span>
+                <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-sky-300">
+                  {activeDiagnosis.recommendations.dosage_basis || 'UNCALIBRATED_RESEARCH_ESTIMATE'}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  type="number"
+                  step="0.05"
+                  min="0.8"
+                  max="2.2"
+                  value={bulkDensity}
+                  onChange={e => setBulkDensity(e.target.value)}
+                  placeholder="Bulk density (0.8–2.2 g/cm³)"
+                  className="bg-slate-900 border border-slate-700 rounded px-2 py-1 text-slate-200"
+                />
+                <input
+                  type="number"
+                  step="1"
+                  min="5"
+                  max="50"
+                  value={sampleDepth}
+                  onChange={e => setSampleDepth(e.target.value)}
+                  placeholder="Depth (5–50 cm)"
+                  className="bg-slate-900 border border-slate-700 rounded px-2 py-1 text-slate-200"
+                />
+              </div>
+              {activeDiagnosis.calibrated_npk && (
+                <p className="text-[11px] text-emerald-300 font-mono">
+                  Factor {activeDiagnosis.calibrated_npk.conversion_factor} → N={activeDiagnosis.calibrated_npk.nitrogen_kg_ha}, P={activeDiagnosis.calibrated_npk.phosphorus_kg_ha}, K={activeDiagnosis.calibrated_npk.potassium_kg_ha} kg/ha
+                </p>
+              )}
+            </div>
 
             <div className="space-y-2">
               <p className="text-xs font-semibold text-slate-400 uppercase">Indicative Nutrient Estimates</p>
@@ -459,7 +581,7 @@ export function SoilIntelligenceView() {
                   onClick={() => setSpatialModel(m)}
                   className={`px-2.5 py-1 rounded-lg border font-mono ${spatialModel === m ? 'border-emerald-500 bg-emerald-500/15 text-emerald-300' : 'border-slate-700 text-slate-400'}`}
                 >
-                  {m}
+                  {m === 'EfficientNet' ? 'PyTorch Spatial MLP' : m}
                 </button>
               ))}
               <select
@@ -504,12 +626,22 @@ export function SoilIntelligenceView() {
             ) : (
               pestObs.map(obs => (
                 <div key={obs.id} className="bg-slate-800/60 border border-slate-700 rounded-lg p-3 text-xs space-y-1">
-                  <div className="flex justify-between">
-                    <span className="font-bold text-slate-200">{obs.checkpoint_id} · {obs.crop_stage}</span>
-                    <span className={obs.diagnosis_verified ? 'text-emerald-300' : 'text-amber-300'}>{obs.status}</span>
+                  <div className="flex justify-between gap-2">
+                    <span className="font-bold text-slate-200">
+                      {obs.checkpoint_id} · {obs.crop_variety || 'Morus alba'} ({obs.crop_stage})
+                    </span>
+                    <span className={obs.diagnosis_verified ? 'text-emerald-300 font-semibold' : 'text-amber-300 font-semibold'}>
+                      {obs.diagnosis_status || obs.status}
+                    </span>
                   </div>
                   <p className="text-slate-300">{obs.symptoms}</p>
+                  {obs.suspected_pest && <p className="text-slate-400">Suspected: {obs.suspected_pest}</p>}
                   {obs.agronomist_review && <p className="text-emerald-300">Review: {obs.agronomist_review}</p>}
+                  {(obs.jurisdiction || obs.label_requirements || obs.treatment_restrictions) && (
+                    <p className="text-[11px] text-sky-300">
+                      {[obs.jurisdiction, obs.label_requirements, obs.treatment_restrictions].filter(Boolean).join(' · ')}
+                    </p>
+                  )}
                 </div>
               ))
             )}

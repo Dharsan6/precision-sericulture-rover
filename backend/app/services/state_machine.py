@@ -211,9 +211,12 @@ class RoverStateMachine:
                 "latitude": lat,
                 "longitude": lon,
                 "altitude": alt,
+                "heading_deg": hw_status.get("heading_deg", 0.0),
+                "speed_mps": hw_status.get("linear_vel", 0.0),
                 "fix": self.gps.get_fix_status(),
                 "satellites": self.gps.get_satellites() if hasattr(self.gps, "get_satellites") else 14
             },
+            "timestamp": datetime.utcnow().isoformat(),
             "hardware": hw_status,
             "latest_telemetry": self.current_telemetry.model_dump() if self.current_telemetry else None,
             "logs": self.logs[-15:]

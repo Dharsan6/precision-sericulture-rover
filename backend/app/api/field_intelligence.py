@@ -39,6 +39,8 @@ class FieldPositionModel(Base):
     heading_deg = Column(Float, default=0)
     speed_mps = Column(Float, default=0)
     battery_soc = Column(Float, nullable=True)
+    gps_fix = Column(String, nullable=True)
+    horizontal_accuracy_m = Column(Float, nullable=True)
 
 
 class FieldPositionInput(BaseModel):
@@ -205,19 +207,28 @@ class PestObservationModel(Base):
     mission_id = Column(String, nullable=False, index=True)
     checkpoint_id = Column(String, nullable=False)
     observed_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    crop_variety = Column(String, nullable=True)
     crop_stage = Column(String, nullable=False)
     symptoms = Column(String, nullable=False)
     suspected_pest = Column(String, nullable=True)
+    photo_url = Column(String, nullable=True)
+    diagnosis_status = Column(String, nullable=True, default="SUSPECTED_ISSUE")
     diagnosis_verified = Column(Boolean, nullable=False, default=False)
     agronomist_review = Column(String, nullable=True)
+    jurisdiction = Column(String, nullable=True)
+    label_requirements = Column(String, nullable=True)
+    treatment_restrictions = Column(String, nullable=True)
 
 
 class PestObservationInput(BaseModel):
     mission_id: str = Field(min_length=1, max_length=100)
     checkpoint_id: str = Field(min_length=1, max_length=80)
+    crop_variety: Optional[str] = Field(default="Morus alba (V1)", max_length=100)
     crop_stage: str = Field(min_length=1, max_length=100)
     symptoms: str = Field(min_length=1, max_length=1200)
     suspected_pest: Optional[str] = Field(default=None, max_length=200)
+    photo_url: Optional[str] = Field(default=None, max_length=512)
+    diagnosis_status: Literal["NO_EVIDENCE", "SUSPECTED_ISSUE"] = "SUSPECTED_ISSUE"
 
 
 @router.post("/pest-observations", status_code=201)
@@ -233,14 +244,18 @@ def add_pest_observation(payload: PestObservationInput,
         raise HTTPException(status_code=404, detail="Unknown checkpoint")
     item = PestObservationModel(
         mission_id=payload.mission_id, checkpoint_id=payload.checkpoint_id,
+        crop_variety=payload.crop_variety,
         crop_stage=payload.crop_stage, symptoms=payload.symptoms,
         suspected_pest=payload.suspected_pest,
+        photo_url=payload.photo_url,
+        diagnosis_status=payload.diagnosis_status,
         diagnosis_verified=False,
     )
     db.add(item)
     db.commit()
     db.refresh(item)
     return {"id": item.id, "status": "AWAITING_EXPERT_DIAGNOSIS",
+            "diagnosis_status": item.diagnosis_status,
             "pesticide_dose": None}
 
 
@@ -253,10 +268,16 @@ def list_pest_observations(mission_id: str = Query(min_length=1, max_length=100)
     return [
         {"id": p.id, "checkpoint_id": p.checkpoint_id,
          "observed_at": p.observed_at.isoformat() if p.observed_at else None,
+         "crop_variety": p.crop_variety,
          "crop_stage": p.crop_stage, "symptoms": p.symptoms,
          "suspected_pest": p.suspected_pest,
+         "photo_url": p.photo_url,
+         "diagnosis_status": "VERIFIED_DIAGNOSIS" if p.diagnosis_verified else (p.diagnosis_status or "SUSPECTED_ISSUE"),
          "diagnosis_verified": p.diagnosis_verified,
          "agronomist_review": p.agronomist_review,
+         "jurisdiction": p.jurisdiction,
+         "label_requirements": p.label_requirements,
+         "treatment_restrictions": p.treatment_restrictions,
          "pesticide_dose": None,
          "status": "AWAITING_EXPERT_DIAGNOSIS" if not p.diagnosis_verified else "EXPERT_REVIEWED"}
         for p in entries
@@ -266,6 +287,9 @@ def list_pest_observations(mission_id: str = Query(min_length=1, max_length=100)
 class PestReviewInput(BaseModel):
     diagnosis_verified: bool
     agronomist_review: str = Field(min_length=3, max_length=1200)
+    jurisdiction: Optional[str] = Field(default=None, max_length=200)
+    label_requirements: Optional[str] = Field(default=None, max_length=500)
+    treatment_restrictions: Optional[str] = Field(default=None, max_length=500)
 
 
 @router.patch("/pest-observations/{obs_id}/review")
@@ -277,12 +301,20 @@ def review_pest_observation(obs_id: int, payload: PestReviewInput,
     if not item:
         raise HTTPException(status_code=404, detail="Pest observation not found")
     item.diagnosis_verified = payload.diagnosis_verified
+    item.diagnosis_status = "VERIFIED_DIAGNOSIS" if payload.diagnosis_verified else "SUSPECTED_ISSUE"
     item.agronomist_review = payload.agronomist_review
+    item.jurisdiction = payload.jurisdiction
+    item.label_requirements = payload.label_requirements
+    item.treatment_restrictions = payload.treatment_restrictions
     db.commit()
     return {
         "id": item.id,
         "diagnosis_verified": item.diagnosis_verified,
+        "diagnosis_status": item.diagnosis_status,
         "agronomist_review": item.agronomist_review,
+        "jurisdiction": item.jurisdiction,
+        "label_requirements": item.label_requirements,
+        "treatment_restrictions": item.treatment_restrictions,
         "status": "EXPERT_REVIEWED" if item.diagnosis_verified else "AWAITING_EXPERT_DIAGNOSIS",
     }
 
@@ -379,6 +411,9 @@ def field_overview(
         rover = {
             "latitude": gps["latitude"], "longitude": gps["longitude"],
             "heading_deg": gps.get("heading_deg", 0.0),
+            "speed_mps": gps.get("speed_mps", 0.0),
+            "gps_fix": gps.get("fix", "SIMULATED_3D"),
+            "horizontal_accuracy_m": None,
             "rover_state": status["rover_state"],
             "waypoint_index": status["waypoint_index"],
             "battery_soc": status["hardware"]["battery_soc"],
@@ -402,6 +437,8 @@ def field_overview(
                 "latitude": latest.latitude, "longitude": latest.longitude,
                 "heading_deg": latest.heading_deg or 0.0,
                 "speed_mps": latest.speed_mps or 0.0,
+                "gps_fix": latest.gps_fix or "REPORTED_FIX",
+                "horizontal_accuracy_m": latest.horizontal_accuracy_m,
                 "rover_state": "REPORTED_POSITION",
                 "waypoint_index": None,
                 "battery_soc": latest.battery_soc,
@@ -412,6 +449,8 @@ def field_overview(
             track = [{"latitude": p.latitude, "longitude": p.longitude}
                      for p in reversed(positions)]
 
+    completed_count = sum(c["status"] == "SAMPLED" for c in checkpoints)
+    total_count = len(checkpoints)
     return {
         "mission_id": mission_id, "mode": mode, "connection": connection,
         "rover": rover, "track": track,
@@ -419,8 +458,9 @@ def field_overview(
         "targets": agronomy_engine.targets,
         "summary": {
             "sample_count": len(rows),
-            "checkpoints_completed": sum(c["status"] == "SAMPLED" for c in checkpoints),
-            "checkpoints_total": len(checkpoints),
+            "checkpoints_completed": completed_count,
+            "checkpoints_total": total_count,
+            "progress_pct": round((completed_count / total_count) * 100.0, 1) if total_count else 0.0,
         },
     }
 
@@ -469,19 +509,40 @@ def export_checkpoint_report(
     )
 
 @router.get("/checkpoints/{sample_id}")
-def checkpoint_diagnosis(sample_id: str, db: Session = Depends(get_db)):
+def checkpoint_diagnosis(
+    sample_id: str,
+    bulk_density_g_cm3: Optional[float] = Query(default=None, ge=0.8, le=2.2),
+    sample_depth_cm: Optional[float] = Query(default=None, ge=5.0, le=50.0),
+    db: Session = Depends(get_db),
+):
     sample = db.query(SoilObservationModel).filter(
         SoilObservationModel.sample_id == sample_id).first()
     if not sample:
         raise HTTPException(status_code=404, detail="Checkpoint sample not found")
+    calibrated_npk = None
+    eval_n, eval_p, eval_k = sample.nitrogen, sample.phosphorus, sample.potassium
+    if bulk_density_g_cm3 is not None and sample_depth_cm is not None:
+        factor = bulk_density_g_cm3 * sample_depth_cm * 0.1
+        eval_n = round(sample.nitrogen * factor, 2)
+        eval_p = round(sample.phosphorus * factor, 2)
+        eval_k = round(sample.potassium * factor, 2)
+        calibrated_npk = {
+            "bulk_density_g_cm3": bulk_density_g_cm3,
+            "sample_depth_cm": sample_depth_cm,
+            "conversion_factor": round(factor, 3),
+            "nitrogen_kg_ha": eval_n,
+            "phosphorus_kg_ha": eval_p,
+            "potassium_kg_ha": eval_k,
+            "status": "CALIBRATED_DERIVED",
+        }
     payload = SoilTelemetryBase(
         sample_id=sample.sample_id, mission_id=sample.mission_id,
         timestamp=sample.timestamp or datetime.utcnow(),
         latitude=sample.latitude, longitude=sample.longitude,
         ph=sample.ph, ec=sample.ec, moisture=sample.moisture,
         temperature=sample.temperature if sample.temperature is not None else 26.5,
-        nitrogen=sample.nitrogen, phosphorus=sample.phosphorus,
-        potassium=sample.potassium,
+        nitrogen=eval_n, phosphorus=eval_p,
+        potassium=eval_k,
         organic_carbon=sample.organic_carbon if sample.organic_carbon is not None else 0.72,
         soil_health_index=sample.soil_health_index if sample.soil_health_index is not None else 80,
         rover_state=sample.rover_state or "INTERROGATION",
@@ -521,6 +582,9 @@ def checkpoint_diagnosis(sample_id: str, db: Session = Depends(get_db)):
         "source": "AUTHENTICATED_SENSOR_REPORT_UNVERIFIED" if evidence else provenance(sample),
         "measured": measured,
         "missing_fields": missing_fields,
+        "calibrated_npk": calibrated_npk,
+        "soil_health_index": sample.soil_health_index,
+        "soil_health_methodology": "Weighted 0-100 index: NPK adequacy (40 pts) + pH optimality 6.5-7.5 (20 pts) + EC <0.9 dS/m (15 pts) + Moisture 40-55% (15 pts) + Organic Carbon (10 pts).",
         "targets": agronomy_engine.targets,
         "findings": findings,
         "analysis": analysis.model_dump(mode="json"),
@@ -530,10 +594,15 @@ def checkpoint_diagnosis(sample_id: str, db: Session = Depends(get_db)):
                 {"name": "SSP (16% P2O5)", "amount_kg_ha": analysis.ssp_requirement},
                 {"name": "MOP (60% K2O)", "amount_kg_ha": analysis.mop_requirement},
             ],
+            "dosage_basis": "CALIBRATED_DERIVED" if calibrated_npk else "UNCALIBRATED_RESEARCH_ESTIMATE",
             "pesticides": [],
             "pesticide_status": "NOT_ASSESSED",
             "pesticide_reason": "Soil pH, EC and NPK do not identify pests or disease. A verified pest diagnosis, crop stage, local registration and label instructions are required before any pesticide dose can be recommended.",
-            "warning": "Indicative research calculation only (elemental P->P2O5 x2.291 and K->K2O x1.205 applied). ZTS-3002 readings in mg/kg are not directly equivalent to kg/ha targets without site-specific bulk-density and depth calibration. Require laboratory calibration and agronomist review before field application.",
+            "warning": (
+                "Derived from user-supplied bulk density and sampling depth (elemental P->P2O5 x2.291, K->K2O x1.205). Verify with lab soil test and agronomist review."
+                if calibrated_npk else
+                "Indicative research calculation only (elemental P->P2O5 x2.291 and K->K2O x1.205 applied). ZTS-3002 readings in mg/kg are not directly equivalent to kg/ha targets without site-specific bulk-density and depth calibration. Require laboratory calibration and agronomist review before field application."
+            ),
         },
     }
 
@@ -629,6 +698,8 @@ def receive_live_position(
         latitude=payload.latitude, longitude=payload.longitude,
         heading_deg=payload.heading_deg, speed_mps=payload.speed_mps,
         battery_soc=payload.battery_soc,
+        gps_fix=payload.gps_fix,
+        horizontal_accuracy_m=payload.horizontal_accuracy_m,
     )
     db.add(event)
     db.commit()

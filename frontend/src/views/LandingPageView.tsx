@@ -247,7 +247,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({ onEnterDashboa
               <span>The Solution</span>
             </h4>
             <p className="text-slate-300 text-sm max-w-lg leading-relaxed">
-              Mulberry automates the entire sampling lifecycle. Our 4WD rover autonomously navigates fields, probing the soil at optimal GPS coordinates. This dense dataset is processed using spatial interpolation (IDW/EfficientNet) to map exact nutrient deficits.
+              Mulberry automates the entire sampling lifecycle. Our 4WD rover navigates fields in simulation or authenticated hardware mode, probing soil at GPS coordinates. This dataset is processed using spatial interpolation (IDW, Random Forest, and PyTorch Spatial MLP) to map nutrient deficits.
             </p>
           </div>
         </div>
@@ -272,7 +272,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({ onEnterDashboa
             {[
               { icon: Bot, title: "Autonomous Rover", desc: "4WD robotic platform navigates to specific GPS waypoints in the field." },
               { icon: Activity, title: "Soil Sensing", desc: "Rack-and-pinion deploys NPK/pH/EC sensors via Modbus RS485." },
-              { icon: Cpu, title: "Spatial ML", desc: "FastAPI backend runs EfficientNet & IDW for spatial field interpolation." },
+              { icon: Cpu, title: "Spatial ML", desc: "FastAPI backend serves IDW, Random Forest, and PyTorch Spatial MLP interpolation." },
               { icon: Droplets, title: "Agronomic Insights", desc: "Actionable prescription maps generated for targeted fertilizer dosing." }
             ].map((step, idx) => (
               <GlareHover key={idx} className="relative z-10 h-full w-full rounded-2xl" scale={1.03}>
@@ -362,7 +362,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({ onEnterDashboa
                 {[
                   { title: "ESP32 & ROS 2", desc: "Real-time edge control and micro-ROS telemetry publishing." },
                   { title: "Inverse Distance Weighting (IDW)", desc: "Baseline spatial interpolation for field nutrient gradients." },
-                  { title: "EfficientNet Regressor", desc: "Advanced spatial feature extraction for complex field topography." },
+                  { title: "PyTorch Spatial MLP", desc: "SiLU-activated neural spatial regressor for interpolated field nutrient gradients." },
                 ].map((item, idx) => (
                   <div key={idx} className="flex items-start space-x-4">
                     <div className="mt-1 w-6 h-6 rounded-full bg-emerald-950 border border-emerald-500/40 flex items-center justify-center shrink-0">

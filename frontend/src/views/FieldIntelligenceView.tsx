@@ -8,9 +8,19 @@ type Checkpoint = Point & { id: string; sequence?: number; description: string; 
 type Observation = Point & { sample_id: string; source: string; ph: number; ec: number };
 type FieldOverview = {
   mission_id: string; mode: 'SIMULATED' | 'LIVE'; connection: string;
-  rover: (Point & { source: string; rover_state: string; battery_soc: number | null; heading_deg?: number; timestamp?: string | null; last_seen_age_s?: number }) | null;
+  rover: (Point & {
+    source: string;
+    rover_state: string;
+    battery_soc: number | null;
+    heading_deg?: number;
+    speed_mps?: number;
+    gps_fix?: string;
+    horizontal_accuracy_m?: number | null;
+    timestamp?: string | null;
+    last_seen_age_s?: number;
+  }) | null;
   track: Point[]; waypoints: Checkpoint[]; observations: Observation[];
-  summary: { sample_count: number; checkpoints_completed: number; checkpoints_total: number };
+  summary: { sample_count: number; checkpoints_completed: number; checkpoints_total: number; progress_pct?: number };
 };
 type Diagnosis = {
   sample_id: string; source: string; timestamp: string | null;
@@ -114,15 +124,22 @@ function useLeaflet(
     }
     if (data.rover) {
       const location: [number, number] = [data.rover.latitude, data.rover.longitude];
+      const hdg = Math.round(data.rover.heading_deg ?? 0);
+      const roverIcon = L.divIcon({
+        html: `<div style="position:relative;width:40px;height:40px;display:flex;align-items:center;justify-content:center;">
+          <div style="transform:rotate(${hdg}deg);background:#0f172a;border:2px solid #34d399;border-radius:50%;width:34px;height:34px;display:flex;align-items:center;justify-content:center;font-size:16px;box-shadow:0 4px 18px #0008;">
+            <span style="display:inline-block;transform:translateY(-1px);color:#34d399;font-weight:900;">▲</span>
+          </div>
+        </div>`,
+        className: '', iconSize: [40, 40], iconAnchor: [20, 20],
+      });
       if (!roverMarker.current) {
-        roverMarker.current = L.marker(location, {
-          icon: L.divIcon({
-            html: '<div style="background:#0f172a;border:2px solid #a7f3d0;border-radius:50%;width:36px;height:36px;display:flex;align-items:center;justify-content:center;font-size:19px;box-shadow:0 4px 18px #0006">🤖</div>',
-            className: '', iconSize: [40, 40], iconAnchor: [20, 20],
-          }),
-        }).addTo(currentMap);
-      } else roverMarker.current.setLatLng(location);
-      roverMarker.current.bindTooltip(data.rover.source + ' rover position');
+        roverMarker.current = L.marker(location, { icon: roverIcon }).addTo(currentMap);
+      } else {
+        roverMarker.current.setLatLng(location);
+        roverMarker.current.setIcon(roverIcon);
+      }
+      roverMarker.current.bindTooltip(`${data.rover.source} · ${data.rover.rover_state} · ${hdg}°`);
     } else if (roverMarker.current) {
       currentMap.removeLayer(roverMarker.current);
       roverMarker.current = null;
@@ -250,6 +267,24 @@ export function FieldIntelligenceView() {
     }
   };
 
+  const restartMission = async () => {
+    setRunning(false);
+    setCompleted(false);
+    setWorking(true);
+    setError('');
+    try {
+      const r = await fetch(API + '/api/simulator/reset', { method: 'POST' });
+      if (!r.ok) throw new Error('Reset failed: ' + r.status);
+      runBaseline.current = new Map(overview?.waypoints.map(w => [w.id, w.sample_id]) || []);
+      await refresh();
+      setRunning(true);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setWorking(false);
+    }
+  };
+
   const action = async (path: string) => {
     setWorking(true);
     try {
@@ -280,10 +315,23 @@ export function FieldIntelligenceView() {
           {missions.map(m => <option key={m.mission_id} value={m.mission_id}>{m.mission_name || m.mission_id}</option>)}
         </select></label>
         <span className="px-2 py-1 bg-slate-800 rounded">Mode: {mode}</span>
-        <span className="px-2 py-1 bg-slate-800 rounded">Connection: {overview?.connection || 'UNKNOWN'}</span>
-        <span className="px-2 py-1 bg-slate-800 rounded">{overview?.summary.checkpoints_completed || 0}/{overview?.summary.checkpoints_total || 0} checkpoints</span>
+        <span className={'px-2 py-1 rounded ' + (overview?.connection === 'STALE' ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40' : 'bg-slate-800')}>
+          Connection: {overview?.connection || 'UNKNOWN'}
+        </span>
+        <span className="px-2 py-1 bg-slate-800 rounded">{overview?.summary.checkpoints_completed || 0}/{overview?.summary.checkpoints_total || 0} checkpoints ({overview?.summary.progress_pct ?? 0}%)</span>
         <span className="px-2 py-1 bg-slate-800 rounded">{overview?.summary.sample_count || 0} recorded samples</span>
       </div>
+      {overview && overview.summary.checkpoints_total > 0 && (
+        <div className="w-full bg-slate-900 border border-slate-800 rounded-full h-2 overflow-hidden">
+          <div className="bg-emerald-500 h-2 transition-all duration-300" style={{ width: `${overview.summary.progress_pct ?? 0}%` }} />
+        </div>
+      )}
+      {overview?.connection === 'STALE' && (
+        <div className="text-xs border border-amber-500/40 bg-amber-500/10 text-amber-200 rounded-xl p-3 flex gap-2 items-center">
+          <AlertTriangle size={16} className="text-amber-400 shrink-0" />
+          Stale live telemetry warning: latest authenticated GPS report is older than 20 seconds ({overview.rover?.last_seen_age_s}s ago).
+        </div>
+      )}
       {completed && <div className="text-sm border border-emerald-500/40 bg-emerald-500/10 text-emerald-300 rounded-xl p-3">All recorded checkpoints completed. The simulation is paused. Use Reset to restart the state machine; existing database samples remain preserved.</div>}
       {error && <div className="text-sm border border-rose-500/40 bg-rose-500/10 text-rose-300 rounded-xl p-3 flex gap-2"><AlertTriangle size={18}/>{error}</div>}
       {mode === 'SIMULATED' && missionId !== 'M001' && <p className="text-xs text-amber-300">Automated simulator controls are currently linked to the M001 demonstration mission only. Other missions display their recorded checkpoints and live data, without fake simulator movement.</p>}
@@ -298,6 +346,8 @@ export function FieldIntelligenceView() {
                 <>
                   <span className="font-mono text-slate-400">{overview.rover.latitude.toFixed(5)}, {overview.rover.longitude.toFixed(5)}</span>
                   <span className="font-mono text-slate-400">Hdg {Math.round(overview.rover.heading_deg ?? 0)}°</span>
+                  {overview.rover.speed_mps != null && <span className="font-mono text-slate-400">{overview.rover.speed_mps.toFixed(1)} m/s</span>}
+                  {overview.rover.gps_fix && <span className="text-sky-300">{overview.rover.gps_fix}{overview.rover.horizontal_accuracy_m != null ? ` (±${overview.rover.horizontal_accuracy_m}m)` : ''}</span>}
                   {overview.rover.battery_soc != null && <span className="text-emerald-300">Batt {overview.rover.battery_soc.toFixed(0)}%</span>}
                   {overview.rover.last_seen_age_s != null && <span className="text-slate-400">Seen {overview.rover.last_seen_age_s}s ago</span>}
                 </>
@@ -308,10 +358,11 @@ export function FieldIntelligenceView() {
           {leafletError && <p className="p-3 text-amber-300 text-xs">{leafletError}</p>}
           <div className="p-4 flex flex-wrap items-center gap-2">
             {mode === 'SIMULATED' && <>
-              <button disabled={working || missionId !== 'M001'} onClick={() => { if (!running) runBaseline.current = new Map(overview?.waypoints.map(w => [w.id, w.sample_id]) || []); setCompleted(false); setRunning(!running); }} className="flex gap-2 items-center px-4 py-2 rounded-lg bg-emerald-600 text-slate-950 font-bold text-sm">{running ? <CircleStop size={16}/> : <Play size={16}/>} {running ? 'Pause simulation' : 'Auto-run simulation'}</button>
-              <button disabled={working || running || missionId !== 'M001'} onClick={() => void runFullMission()} className="px-3 py-2 rounded-lg bg-sky-700 text-white font-semibold text-sm disabled:opacity-50">Run full 8-point mission</button>
+              <button disabled={working || missionId !== 'M001'} onClick={() => { if (!running) runBaseline.current = new Map(overview?.waypoints.map(w => [w.id, w.sample_id]) || []); setCompleted(false); setRunning(!running); }} className="flex gap-2 items-center px-4 py-2 rounded-lg bg-emerald-600 text-slate-950 font-bold text-sm disabled:opacity-50">{running ? <CircleStop size={16}/> : <Play size={16}/>} {running ? 'Pause Mission' : (overview?.summary.checkpoints_completed ? 'Resume Mission' : 'Start Mission')}</button>
+              <button disabled={working || running || missionId !== 'M001'} onClick={() => void restartMission()} className="px-3 py-2 rounded-lg bg-emerald-900/60 border border-emerald-500/40 text-emerald-200 font-semibold text-sm disabled:opacity-50">Restart Mission</button>
+              <button disabled={working || running || missionId !== 'M001'} onClick={() => void runFullMission()} className="px-3 py-2 rounded-lg bg-sky-700 text-white font-semibold text-sm disabled:opacity-50">Instant 8-Point Demo</button>
               <button disabled={working} onClick={() => { setRunning(false); setCompleted(false); void action('/api/simulator/reset'); }} className="px-3 py-2 rounded-lg bg-slate-700 text-sm">Reset</button>
-              <button disabled={working} onClick={() => { setRunning(false); void action('/api/simulator/estop'); }} className="px-3 py-2 rounded-lg bg-rose-700 text-sm">Emergency stop</button>
+              <button disabled={working} onClick={() => { setRunning(false); void action('/api/simulator/estop'); }} className="px-3 py-2 rounded-lg bg-rose-700 text-sm font-semibold">Emergency stop</button>
             </>}
             <span className="text-xs text-slate-400">Map tiles © OpenStreetMap contributors</span>
           </div>
@@ -346,9 +397,43 @@ export function FieldIntelligenceView() {
               {diagnosis.findings.map((f, idx) => <li key={idx}>{f}</li>)}
             </ul>
           )}
-          <div className="overflow-x-auto"><table className="w-full text-sm text-left"><thead className="text-slate-400 border-b border-slate-700"><tr><th className="py-2">Parameter</th><th>Extracted</th><th>Configured target</th></tr></thead><tbody>
-            {metrics.map(item => <tr key={item.id} className="border-b border-slate-800"><td className="py-3">{item.label}</td><td>{fmt(diagnosis.measured[item.id])} {item.unit}</td><td>{item.target(diagnosis.targets)} {item.unit}</td></tr>)}
+          <div className="overflow-x-auto"><table className="w-full text-sm text-left"><thead className="text-slate-400 border-b border-slate-700"><tr><th className="py-2">Parameter</th><th>Measured</th><th>Configured target</th><th>Status</th><th>Explanation</th></tr></thead><tbody>
+            {metrics.map(item => {
+              const val = diagnosis.measured[item.id];
+              let st = val == null ? 'NOT MEASURED' : 'RECORDED';
+              let exp = val == null ? 'Not measured by probe; no mock substitution.' : 'Within recorded sensor telemetry.';
+              if (val != null && item.id === 'ph') {
+                st = diagnosis.analysis.ph_status;
+                exp = st === 'OPTIMAL' ? 'Optimal for mulberry nutrient uptake.' : st === 'LOW' ? 'Acidic; check lab lime requirement.' : 'Alkaline; check lab gypsum/flushing.';
+              } else if (val != null && item.id === 'ec') {
+                st = diagnosis.analysis.ec_status;
+                exp = st === 'HIGH' ? 'Elevated salinity risk for mulberry roots.' : 'Normal salinity level.';
+              } else if (val != null && item.id === 'nitrogen') {
+                st = diagnosis.analysis.n_deficiency > 0 ? 'DEFICIENT' : 'SUFFICIENT';
+                exp = diagnosis.analysis.n_deficiency > 0 ? `Shortfall ${fmt(diagnosis.analysis.n_deficiency)} vs configured target.` : 'Meets configured N target.';
+              } else if (val != null && item.id === 'phosphorus') {
+                st = diagnosis.analysis.p_deficiency > 0 ? 'DEFICIENT' : 'SUFFICIENT';
+                exp = diagnosis.analysis.p_deficiency > 0 ? `Shortfall ${fmt(diagnosis.analysis.p_deficiency)} vs configured target.` : 'Meets configured P target.';
+              } else if (val != null && item.id === 'potassium') {
+                st = diagnosis.analysis.k_deficiency > 0 ? 'DEFICIENT' : 'SUFFICIENT';
+                exp = diagnosis.analysis.k_deficiency > 0 ? `Shortfall ${fmt(diagnosis.analysis.k_deficiency)} vs configured target.` : 'Meets configured K target.';
+              }
+              return (
+                <tr key={item.id} className="border-b border-slate-800">
+                  <td className="py-3 font-medium">{item.label}</td>
+                  <td className="font-mono">{fmt(val)} {val != null ? item.unit : ''}</td>
+                  <td className="text-slate-400">{item.target(diagnosis.targets)} {item.unit}</td>
+                  <td><span className="text-xs px-2 py-0.5 rounded bg-slate-800">{st}</span></td>
+                  <td className="text-xs text-slate-400">{exp}</td>
+                </tr>
+              );
+            })}
           </tbody></table></div>
+          <div className="flex justify-end">
+            <a href="#/dashboard?tab=soil" className="text-xs font-semibold text-sky-300 hover:text-sky-200 underline">
+              Open full Soil Intelligence analysis & calibration →
+            </a>
+          </div>
           <div className="flex flex-wrap gap-3 text-sm"><span className="bg-slate-800 rounded p-2">pH: {diagnosis.analysis.ph_status}</span><span className="bg-slate-800 rounded p-2">Salinity: {diagnosis.analysis.ec_status}</span><span className="bg-slate-800 rounded p-2">N/P/K deficit: {fmt(diagnosis.analysis.n_deficiency)} / {fmt(diagnosis.analysis.p_deficiency)} / {fmt(diagnosis.analysis.k_deficiency)}</span></div>
           <div>
             <h4 className="font-semibold flex items-center gap-2"><Sprout size={17} className="text-emerald-400"/> Indicative nutrient estimates</h4>

@@ -10,7 +10,7 @@
 
 **Precision Sericulture** is an end-to-end, distributed IoT, robotics, spatial data engineering, and deep learning platform designed for automated Mulberry agronomy (*Morus alba*). The platform orchestrates an autonomous 4WD differential-drive rover equipped with a 3D-printed PETG linear rack-and-pinion mechanism. The mechanism deploys an industrial Modbus RTU RS485 multi-parameter soil sensor to measure pH, Electrical Conductivity (EC), Moisture, Nitrogen (N), Phosphorus (P), and Potassium (K) directly in the field.
 
-Sparse point observations collected across the plantation are ingested via ROS 2 / micro-ROS into an asynchronous FastAPI backend, stored in an indexed database, evaluated against scientific Mulberry agronomic baselines, and converted into dense spatial grid heatmaps using an **EfficientNet Spatial Neural Network Regressor** benchmarked against classical **Inverse Distance Weighting (IDW)** and **Random Forest** baselines.
+Sparse point observations collected across the plantation are processed by an asynchronous FastAPI backend, stored in SQLite/PostgreSQL via SQLAlchemy, evaluated against Mulberry agronomic baselines, and interpolated into dense spatial grid heatmaps using a **PyTorch Spatial MLP** (API compatibility key: `EfficientNet`) alongside **Inverse Distance Weighting (IDW)** and **Random Forest** baselines. The operations UI is built with **React 19, TypeScript, Vite, Tailwind CSS, Recharts, and Leaflet**.
 
 ---
 
@@ -110,9 +110,9 @@ The rover strictly adheres to a 4-state sequential machine:
 | `0x0001` | Temperature | 0.1 °C | °C | `val * 0.1` |
 | `0x0002` | Electrical Conductivity (EC) | 1 us/cm | dS/m | `val * 0.001` |
 | `0x0003` | Soil pH | 0.1 pH | pH | `val * 0.1` |
-| `0x0004` | Nitrogen (N) | 1 mg/kg | kg/ha | `val * 1.0` |
-| `0x0005` | Phosphorus (P) | 1 mg/kg | kg/ha | `val * 1.0` |
-| `0x0006` | Potassium (K) | 1 mg/kg | kg/ha | `val * 1.0` |
+| `0x0004` | Nitrogen (N) | 1 mg/kg | mg/kg (requires lab bulk-density/depth calibration for kg/ha) | `val * 1.0` |
+| `0x0005` | Phosphorus (P) | 1 mg/kg | mg/kg (oxide conversion `P -> P2O5 x 2.291` in SSP calc) | `val * 1.0` |
+| `0x0006` | Potassium (K) | 1 mg/kg | mg/kg (oxide conversion `K -> K2O x 1.205` in MOP calc) | `val * 1.0` |
 
 ---
 
@@ -175,6 +175,33 @@ The demo script automatically:
 3. Launches the FastAPI REST Backend on `http://localhost:8000`.
 4. Simulates the 4-state Rover State Machine navigation and telemetry collection.
 5. Launches the Streamlit Soil Intelligence Dashboard on `http://localhost:8501`.
+
+---
+
+## 🗺️ TERRA-X Field & Soil Intelligence Platform (Updated Architecture)
+
+- **Frontend (`frontend/`)**: React 19 + TypeScript + Vite + Tailwind CSS + Leaflet + Recharts.
+  - **Field Map & Checkpoints**: Managed Leaflet map with rotated rover orientation marker, planned 8-waypoint route vs. recorded path history, progressive animated simulation (`Start Mission` / `Pause` / `Resume` / `Restart` / `Reset` / `Emergency Stop` + optional instant `Instant 8-Point Demo`), and isolated `LIVE` mode (`X-Rover-Token` authenticated).
+  - **Soil Intelligence**: Checkpoint selector, 5-column measured-vs-target comparison (`Parameter | Measured | Configured Target | Status | Explanation`), optional lab calibration inputs (`bulk_density_g_cm3` & `sample_depth_cm`), Soil Health Index methodology, pH/EC range bars, NPK bar charts, spatial ML grids (`IDW`, `RandomForest`, `PyTorch Spatial MLP`), checkpoint diagnosis history, pest observation & expert-review workflow (`NO_EVIDENCE` / `SUSPECTED_ISSUE` / `VERIFIED_DIAGNOSIS`, never prescribing pesticides from NPK alone), and CSV export (`/api/field/report.csv`).
+- **Backend (`backend/`)**: FastAPI + SQLAlchemy (`field_checkpoints`, `field_position_events`, `field_sample_evidence`, `field_pest_observations`, `soil_observations`, `soil_analyses`, `spatial_predictions`, `missions`) with idempotent startup migrations and configurable `TERRAX_CORS_ORIGINS`.
+- **Hardware Readiness (`backend/app/services/hardware_bridge.py`, `modbus_decoder.py`)**: Disabled by default (`TERRAX_HARDWARE_ENABLED=false`). Includes NMEA `$GPGGA` checksum parser, Modbus RTU CRC-16 frame verification, disconnect-stop watchdog, and E-stop checks. Physical ESP32 GNSS/RS-485/ROS 2 field integration still requires real hardware connection and lab calibration.
+
+### Run Locally (Backend + React Frontend)
+```bash
+# 1. Start FastAPI backend
+python -m uvicorn backend.app.main:app --port 8000 --reload
+
+# 2. Start React/Vite frontend
+cd frontend && npm ci && npm run dev
+```
+
+### Verification Commands
+```bash
+PYTHONPATH=. python -m pytest tests -v
+cd frontend && npm run build && npm run lint
+```
+
+See [FIELD_INTELLIGENCE_RUNBOOK.md](FIELD_INTELLIGENCE_RUNBOOK.md) for detailed operator instructions, environment variables, and hardware validation caveats.
 
 ---
 

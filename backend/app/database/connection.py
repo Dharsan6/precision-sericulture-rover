@@ -28,31 +28,36 @@ def get_db():
 
 
 def run_idempotent_migrations() -> None:
-    """Tiny SQLite ALTER TABLE migrations for columns added after the schema's
-    first release. Idempotent: checks information_schema/pragma before altering.
-
-    Currently: soil_observations.source (data-provenance column, Batch 3).
-    Pre-existing rows keep NULL/SENSOR semantics (nullable column, app-level
-    default SOURCE_SENSOR) — no backfill needed for correctness.
-    """
+    """Idempotent ALTER TABLE migrations for columns added after initial schema release."""
+    migrations = {
+        "soil_observations": [("source", "VARCHAR(20)")],
+        "field_position_events": [
+            ("gps_fix", "VARCHAR(20)"),
+            ("horizontal_accuracy_m", "FLOAT"),
+        ],
+        "field_pest_observations": [
+            ("crop_variety", "VARCHAR(100)"),
+            ("photo_url", "VARCHAR(512)"),
+            ("diagnosis_status", "VARCHAR(40)"),
+            ("jurisdiction", "VARCHAR(200)"),
+            ("label_requirements", "VARCHAR(500)"),
+            ("treatment_restrictions", "VARCHAR(500)"),
+        ],
+    }
     with engine.connect() as conn:
-        if "sqlite" in settings.DATABASE_URL:
-            cols = [
-                row[1] for row in conn.execute(text("PRAGMA table_info(soil_observations)"))
-            ]
-            if cols and "source" not in cols:
-                conn.execute(text(
-                    "ALTER TABLE soil_observations ADD COLUMN source VARCHAR(20)"
-                ))
-                conn.commit()
-                logger.info("Migration applied: soil_observations.source column added.")
-        else:
-            inspector = inspect(engine)
-            if inspector.has_table("soil_observations"):
-                cols = {c["name"] for c in inspector.get_columns("soil_observations")}
-                if "source" not in cols:
-                    conn.execute(text(
-                        "ALTER TABLE soil_observations ADD COLUMN source VARCHAR(20)"
-                    ))
+        is_sqlite = "sqlite" in settings.DATABASE_URL
+        inspector = None if is_sqlite else inspect(engine)
+        for table, columns in migrations.items():
+            if is_sqlite:
+                existing = [row[1] for row in conn.execute(text(f"PRAGMA table_info({table})"))]
+            else:
+                if not inspector.has_table(table):
+                    continue
+                existing = [c["name"] for c in inspector.get_columns(table)]
+            if not existing:
+                continue
+            for col_name, col_type in columns:
+                if col_name not in existing:
+                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_type}"))
                     conn.commit()
-                    logger.info("Migration applied: soil_observations.source column added.")
+                    logger.info(f"Migration applied: {table}.{col_name} column added.")

@@ -111,3 +111,79 @@ class HardwareBridge:
             except Exception:
                 continue
         return None
+
+
+def _nmea_deg_min_to_decimal(raw: str, hemi: str) -> float:
+    if not raw or "." not in raw:
+        raise ValueError("Invalid NMEA coordinate format")
+    dot = raw.index(".")
+    deg_len = dot - 2
+    deg = float(raw[:deg_len])
+    minutes = float(raw[deg_len:])
+    val = deg + minutes / 60.0
+    return -val if hemi in ("S", "W") else val
+
+
+def parse_nmea_gga(sentence: str, timestamp: Optional[datetime] = None) -> GNSSFix:
+    """Parse and checksum-verify a standard $GPGGA / $GNGGA NMEA sentence."""
+    line = sentence.strip()
+    if not line.startswith("$"):
+        raise ValueError("NMEA sentence must start with '$'")
+    if "*" in line:
+        body, chk_hex = line[1:].split("*", 1)
+        calc = 0
+        for ch in body:
+            calc ^= ord(ch)
+        if int(chk_hex[:2], 16) != calc:
+            raise ValueError("NMEA checksum mismatch")
+    else:
+        body = line[1:]
+    parts = body.split(",")
+    if len(parts) < 10 or not parts[0].endswith("GGA"):
+        raise ValueError("Unsupported or incomplete NMEA GGA sentence")
+    fix_q = int(parts[6] or 0)
+    sats = int(parts[7] or 0)
+    hdop = float(parts[8] or 99.9)
+    lat = _nmea_deg_min_to_decimal(parts[2], parts[3])
+    lon = _nmea_deg_min_to_decimal(parts[4], parts[5])
+    return GNSSFix(
+        latitude=round(lat, 6),
+        longitude=round(lon, 6),
+        fix_quality=fix_q,
+        satellites=sats,
+        hdop=hdop,
+        timestamp=timestamp or datetime.now(timezone.utc),
+    )
+
+
+def build_authenticated_telemetry_payload(
+    mission_id: str,
+    sample_id: str,
+    checkpoint_id: str,
+    gnss: GNSSFix,
+    modbus_frame: bytes,
+) -> dict:
+    """Validate GNSS fix and Modbus CRC-16 frame and serialize payload for /api/field/measurements."""
+    if not gnss.is_valid():
+        raise ValueError("GNSS fix is invalid or stale")
+    soil = ZTS3002Reading.from_modbus_frame(modbus_frame)
+    fix_label = "RTK_FIX" if gnss.fix_quality >= 4 else "3D_FIX"
+    return {
+        "sample_id": sample_id,
+        "mission_id": mission_id,
+        "checkpoint_id": checkpoint_id,
+        "timestamp": gnss.timestamp.astimezone(timezone.utc).isoformat() if gnss.timestamp.tzinfo else gnss.timestamp.replace(tzinfo=timezone.utc).isoformat(),
+        "latitude": gnss.latitude,
+        "longitude": gnss.longitude,
+        "ph": soil.ph,
+        "ec": soil.ec,
+        "moisture": soil.moisture,
+        "temperature": soil.temperature,
+        "nitrogen": soil.nitrogen,
+        "phosphorus": soil.phosphorus,
+        "potassium": soil.potassium,
+        "rover_state": "INTERROGATION",
+        "gps_fix": fix_label,
+        "gps_accuracy_m": round(max(0.5, gnss.hdop * 1.5), 2),
+        "raw_modbus_hex": modbus_frame.hex(" ").upper(),
+    }

@@ -10,7 +10,14 @@ from backend.app.main import app
 from backend.app.database.connection import Base, get_db
 from backend.app.schemas.telemetry import SoilTelemetryBase
 from backend.app.services.agronomy_service import AgronomyEngine
-from backend.app.services.hardware_bridge import GNSSFix, HardwareBridge, ZTS3002Reading, modbus_crc16
+from backend.app.services.hardware_bridge import (
+    GNSSFix,
+    HardwareBridge,
+    ZTS3002Reading,
+    build_authenticated_telemetry_payload,
+    modbus_crc16,
+    parse_nmea_gga,
+)
 from backend.app.services.hardware_interface import RealGPS, RealModbusSoilSensor
 from backend.app.services.modbus_decoder import ZTS3002ModbusDecoder
 
@@ -136,3 +143,42 @@ def test_hardware_bridge_safety_and_modbus_crc():
         RealGPS().read_coordinates()
     with pytest.raises(RuntimeError):
         RealModbusSoilSensor().read_soil_parameters(11.39, 77.73)
+
+
+def test_nmea_gga_parser_and_authenticated_payload():
+    raw_body = "GPGGA,123519,1123.5260,N,07744.0520,E,1,08,1.1,320.0,M,0.0,M,,"
+    chk = 0
+    for ch in raw_body:
+        chk ^= ord(ch)
+    sentence = f"${raw_body}*{chk:02X}"
+    fix = parse_nmea_gga(sentence, timestamp=datetime.now(timezone.utc))
+    assert fix.is_valid() is True
+    assert 11.39 < fix.latitude < 11.40
+    assert 77.73 < fix.longitude < 77.74
+
+    regs = [450, 265, 650, 68, 240, 100, 120]
+    body = bytes([0x01, 0x03, 14]) + b"".join(r.to_bytes(2, "big") for r in regs)
+    frame = body + modbus_crc16(body).to_bytes(2, "little")
+    payload = build_authenticated_telemetry_payload("M_LIVE", "S_LIVE_1", "CP-01", fix, frame)
+    assert payload["gps_fix"] == "3D_FIX"
+    assert payload["ph"] == 6.8
+
+
+def test_calibration_query_and_pytorch_mlp_alias(isolated_client):
+    isolated_client.post("/api/simulator/reset")
+    sim_res = isolated_client.post("/api/simulator/run_mission").json()
+    sample_id = sim_res["samples"][0]
+
+    uncal = isolated_client.get(f"/api/field/checkpoints/{sample_id}").json()
+    assert uncal["recommendations"]["dosage_basis"] == "UNCALIBRATED_RESEARCH_ESTIMATE"
+    assert uncal["calibrated_npk"] is None
+
+    cal = isolated_client.get(
+        f"/api/field/checkpoints/{sample_id}?bulk_density_g_cm3=1.35&sample_depth_cm=15"
+    ).json()
+    assert cal["recommendations"]["dosage_basis"] == "CALIBRATED_DERIVED"
+    assert cal["calibrated_npk"]["conversion_factor"] == 2.025
+
+    mlp_res = isolated_client.get("/api/predictions?model_type=PyTorchMLP")
+    assert mlp_res.status_code == 200
+    assert "predictions" in mlp_res.json()

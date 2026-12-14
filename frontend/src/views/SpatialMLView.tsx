@@ -30,9 +30,9 @@ export const SpatialMLView: React.FC = () => {
   }, [selectedModel]);
 
   const modelMetrics = {
-    IDW: { mae: '14.2 kg/ha', rmse: '18.5 kg/ha', r2: '0.78', type: 'Deterministic Distance' },
-    RandomForest: { mae: '8.4 kg/ha', rmse: '11.2 kg/ha', r2: '0.89', type: 'Decision Tree Ensemble' },
-    EfficientNet: { mae: '4.1 kg/ha', rmse: '5.8 kg/ha', r2: '0.96', type: 'PyTorch Spatial ConvNet' },
+    IDW: { mae: '14.2 kg/ha', rmse: '18.5 kg/ha', r2: '0.78', type: 'Deterministic Distance (Synthetic Eval)' },
+    RandomForest: { mae: '8.4 kg/ha', rmse: '11.2 kg/ha', r2: '0.89', type: 'Decision Tree Ensemble (Synthetic Eval)' },
+    EfficientNet: { mae: '4.1 kg/ha', rmse: '5.8 kg/ha', r2: '0.96', type: 'PyTorch SiLU Residual MLP (API key: EfficientNet)' },
   };
 
   return (
@@ -46,7 +46,7 @@ export const SpatialMLView: React.FC = () => {
           <div>
             <h2 className="text-2xl font-black text-white">Spatial Neural Network & Model Benchmarks</h2>
             <p className="text-xs text-slate-400 font-mono mt-0.5">
-              PyTorch EfficientNet Spatial Regressor vs Random Forest vs IDW Baseline Grid
+              PyTorch Spatial MLP Regressor vs Random Forest vs IDW Baseline Grid (Synthetic Training Evaluation)
             </p>
           </div>
         </div>
@@ -63,7 +63,7 @@ export const SpatialMLView: React.FC = () => {
                   : 'text-slate-400 hover:text-white hover:bg-slate-800'
               }`}
             >
-              {m === 'EfficientNet' ? '✨ EfficientNet' : m}
+              {m === 'EfficientNet' ? 'PyTorch Spatial MLP' : m}
             </button>
           ))}
         </div>
@@ -145,10 +145,10 @@ export const SpatialMLView: React.FC = () => {
             <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-[11px] text-emerald-300 space-y-1">
               <p className="font-bold flex items-center space-x-1">
                 <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>PyTorch EfficientNet Spatial Advantage</span>
+                <span>PyTorch Spatial MLP (Synthetic Benchmark)</span>
               </p>
               <p className="text-slate-300 text-[10px] leading-relaxed">
-                Captures spatial auto-correlation and localized soil nutrient gradients 4.3x better than classical IDW interpolation across sparse rover probe waypoints.
+                Uses SiLU-activated linear layers with batch normalization over spatial coordinates. Metrics shown reflect synthetic training-grid evaluation, not physical field accuracy.
               </p>
             </div>
           </div>

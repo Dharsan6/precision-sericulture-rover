@@ -9,12 +9,18 @@ from backend.app.schemas.telemetry import SpatialPredictionPoint, SpatialGridRes
 
 router = APIRouter(prefix="/api/predictions", tags=["Spatial Predictions"])
 
+def _resolve_model_query(model_type: str):
+    if model_type in ("EfficientNet", "PyTorchMLP", "PyTorch Spatial MLP"):
+        return ["EfficientNet", "PyTorchMLP"]
+    return [model_type]
+
+
 @router.get("", response_model=SpatialGridResponse)
 def get_spatial_predictions(
-    model_type: str = Query(default="EfficientNet", description="IDW, RandomForest, or EfficientNet"),
+    model_type: str = Query(default="EfficientNet", description="IDW, RandomForest, PyTorchMLP (or compat EfficientNet)"),
     db: Session = Depends(get_db)
 ):
-    preds = db.query(SpatialPredictionModel).filter(SpatialPredictionModel.model_type == model_type).all()
+    preds = db.query(SpatialPredictionModel).filter(SpatialPredictionModel.model_type.in_(_resolve_model_query(model_type))).all()
     if not preds:
         # Fallback to IDW if specific model not yet populated
         preds = db.query(SpatialPredictionModel).all()
@@ -47,10 +53,10 @@ def get_spatial_predictions(
 @router.get("/{parameter}")
 def get_parameter_heatmap_grid(
     parameter: str,
-    model_type: str = Query(default="EfficientNet", description="IDW, RandomForest, or EfficientNet"),
+    model_type: str = Query(default="EfficientNet", description="IDW, RandomForest, PyTorchMLP (or compat EfficientNet)"),
     db: Session = Depends(get_db)
 ):
-    preds = db.query(SpatialPredictionModel).filter(SpatialPredictionModel.model_type == model_type).all()
+    preds = db.query(SpatialPredictionModel).filter(SpatialPredictionModel.model_type.in_(_resolve_model_query(model_type))).all()
     if not preds:
         preds = db.query(SpatialPredictionModel).filter(SpatialPredictionModel.model_type == "IDW").all()
     if not preds:
