@@ -217,6 +217,27 @@ export function FieldIntelligenceView() {
     return () => clearInterval(timer);
   }, [mode, running, refresh, missionId]);
 
+  const runFullMission = async () => {
+    setRunning(false);
+    setWorking(true);
+    setCompleted(false);
+    setError('');
+    try {
+      const response = await fetch(API + '/api/simulator/run_mission', { method: 'POST' });
+      if (!response.ok) throw new Error('Full mission API returned ' + response.status);
+      const report = await response.json() as { completed: boolean; reason: string; steps: number; samples: string[] };
+      await refresh();
+      if (!report.completed) {
+        throw new Error('Mission stopped: ' + report.reason + ' after ' + report.steps + ' steps');
+      }
+      setCompleted(true);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setWorking(false);
+    }
+  };
+
   const action = async (path: string) => {
     setWorking(true);
     try {
@@ -264,6 +285,7 @@ export function FieldIntelligenceView() {
           <div className="p-4 flex flex-wrap items-center gap-2">
             {mode === 'SIMULATED' && <>
               <button onClick={() => { if (!running) runBaseline.current = new Map(overview?.waypoints.map(w => [w.id, w.sample_id]) || []); setCompleted(false); setRunning(!running); }} className="flex gap-2 items-center px-4 py-2 rounded-lg bg-emerald-600 text-slate-950 font-bold text-sm">{running ? <CircleStop size={16}/> : <Play size={16}/>} {running ? 'Pause simulation' : 'Auto-run simulation'}</button>
+              <button disabled={working || running} onClick={() => void runFullMission()} className="px-3 py-2 rounded-lg bg-sky-700 text-white font-semibold text-sm disabled:opacity-50">Run full 8-point mission</button>
               <button disabled={working} onClick={() => { setRunning(false); setCompleted(false); void action('/api/simulator/reset'); }} className="px-3 py-2 rounded-lg bg-slate-700 text-sm">Reset</button>
               <button disabled={working} onClick={() => { setRunning(false); void action('/api/simulator/estop'); }} className="px-3 py-2 rounded-lg bg-rose-700 text-sm">Emergency stop</button>
             </>}
