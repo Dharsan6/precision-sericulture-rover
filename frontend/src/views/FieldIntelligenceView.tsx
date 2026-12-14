@@ -43,6 +43,7 @@ function useLeaflet(
   const layers = useRef<any[]>([]);
   const onSelectRef = useRef(onSelect);
   const [error, setError] = useState('');
+  const [ready, setReady] = useState(false);
   onSelectRef.current = onSelect;
 
   useEffect(() => {
@@ -56,6 +57,7 @@ function useLeaflet(
         maxZoom: 20, attribution: '&copy; OpenStreetMap contributors',
       }).addTo(instance);
       map.current = instance;
+      setReady(true);
       setTimeout(() => instance.invalidateSize(), 0);
     };
     if (win.L) initialize();
@@ -125,7 +127,7 @@ function useLeaflet(
       if (coords.length) map.current.fitBounds(L.latLngBounds(coords).pad(0.35), { maxZoom: 18 });
       (map.current as any).__terraFramed = true;
     }
-  }, [data, error]);
+  }, [data, error, ready]);
   return error;
 }
 
