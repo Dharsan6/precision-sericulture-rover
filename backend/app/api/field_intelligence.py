@@ -4,13 +4,15 @@ Map coordinates are observations, not proof that a physical robot visited a plac
 Recommendations are exploratory and require field/lab validation.
 """
 import math
+import csv
+import io
 import os
 import secrets
 from collections import deque
 from datetime import datetime, timezone
 from typing import Literal, Optional
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import Column, DateTime, Float, Integer, String, Boolean, UniqueConstraint
 from sqlalchemy.orm import Session
@@ -388,6 +390,49 @@ def field_overview(
         },
     }
 
+
+
+
+@router.get("/report.csv")
+def export_checkpoint_report(
+    mission_id: str = Query(default="M001", max_length=100),
+    mode: Literal["SIMULATED", "LIVE"] = "SIMULATED",
+    db: Session = Depends(get_db),
+):
+    """Download checkpoint-level observations with their provenance and comparison targets."""
+    overview = field_overview(mission_id=mission_id, mode=mode, db=db)
+    samples = {row.sample_id: row for row in db.query(SoilObservationModel).filter(
+        SoilObservationModel.mission_id == mission_id).all()}
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow([
+        "mission_id", "mode", "checkpoint_id", "status", "sample_id",
+        "data_origin", "timestamp", "latitude", "longitude", "pH",
+        "pH_target_min", "pH_target_max", "EC_dS_m", "EC_target_max_dS_m",
+        "moisture_percent", "temperature_C", "N_reported", "P_reported",
+        "K_reported", "N_target_configured", "P_target_configured",
+        "K_target_configured", "calibration_status"
+    ])
+    targets = overview["targets"]
+    for cp in overview["waypoints"]:
+        obs = samples.get(cp["sample_id"])
+        writer.writerow([
+            mission_id, mode, cp["id"], cp["status"],
+            obs.sample_id if obs else "", cp["source"] or "",
+            obs.timestamp.isoformat() if obs and obs.timestamp else "",
+            cp["latitude"], cp["longitude"],
+            obs.ph if obs else "", targets["ph_min"], targets["ph_max"],
+            obs.ec if obs else "", targets["ec_max"],
+            obs.moisture if obs else "", obs.temperature if obs else "",
+            obs.nitrogen if obs else "", obs.phosphorus if obs else "",
+            obs.potassium if obs else "", targets["n"], targets["p"], targets["k"],
+            "UNVALIDATED - research demonstration only"
+        ])
+    return Response(
+        content=output.getvalue(),
+        media_type="text/csv",
+        headers={"Content-Disposition": 'attachment; filename="terra_x_field_report.csv"'},
+    )
 
 @router.get("/checkpoints/{sample_id}")
 def checkpoint_diagnosis(sample_id: str, db: Session = Depends(get_db)):
