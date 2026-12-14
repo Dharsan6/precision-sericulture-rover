@@ -7,6 +7,7 @@ import type { SpatialPredictionPoint } from '../types/telemetry';
 type Point = { latitude: number; longitude: number };
 type Checkpoint = Point & { id: string; sequence?: number; description: string; sample_id: string | null; timestamp?: string | null; source: string | null; status: string };
 type Observation = Point & { sample_id: string; source: string; ph: number; ec: number };
+type LogEntry = string | { time?: string; message?: string; level?: string; state?: string };
 type FieldOverview = {
   mission_id: string; mode: 'SIMULATED' | 'LIVE'; connection: string;
   rover: (Point & {
@@ -22,7 +23,7 @@ type FieldOverview = {
     last_seen_age_s?: number;
   }) | null;
   track: Point[];
-  logs?: string[];
+  logs?: LogEntry[];
   active_waypoint_id?: string | null;
   field_boundary?: { label: string; source: string; polygon: [number, number][] } | null;
   waypoints: Checkpoint[];
@@ -577,7 +578,13 @@ export function FieldIntelligenceView() {
             <div className="border-t border-slate-800 pt-3">
               <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">Live Mission Events</h4>
               <div className="bg-slate-950 border border-slate-800 rounded-xl p-2.5 max-h-40 overflow-y-auto font-mono text-[10px] text-slate-300 space-y-1">
-                {overview.logs.slice().reverse().map((line, i) => <div key={i}>{line}</div>)}
+                {overview.logs.slice().reverse().map((entry, i) => (
+                  <div key={i}>
+                    {typeof entry === 'string'
+                      ? entry
+                      : `[${entry.time || ''}] ${entry.state ? `[${entry.state}] ` : ''}${entry.message || ''}`}
+                  </div>
+                ))}
               </div>
             </div>
           )}

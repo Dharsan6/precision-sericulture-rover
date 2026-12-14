@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import Column, DateTime, Float, Integer, String, Boolean, UniqueConstraint
 from sqlalchemy.orm import Session
 
-from backend.app.database.connection import Base, get_db
+from backend.app.database.connection import Base, engine, get_db, run_idempotent_migrations
 from backend.app.database.models import SoilObservationModel, MissionModel, SoilAnalysisModel, SOURCE_SYNTHETIC
 from backend.app.services.agronomy_service import agronomy_engine
 from backend.app.schemas.telemetry import SoilTelemetryBase, SoilTelemetryCreate
@@ -26,6 +26,14 @@ from sqlalchemy.exc import IntegrityError
 from backend.app.api.simulator_api import sim_instance
 
 router = APIRouter(prefix="/api/field", tags=["Field Intelligence"])
+
+
+def _ensure_field_schema(db: Session):
+    """Ensure field_* tables and migrated columns exist for the active database bind."""
+    bind = db.get_bind() or engine
+    Base.metadata.create_all(bind=bind)
+    if bind is engine:
+        run_idempotent_migrations()
 
 
 class FieldPositionModel(Base):
@@ -263,6 +271,7 @@ def add_pest_observation(payload: PestObservationInput,
 @router.get("/pest-observations")
 def list_pest_observations(mission_id: str = Query(min_length=1, max_length=100),
                            db: Session = Depends(get_db)):
+    _ensure_field_schema(db)
     entries = (db.query(PestObservationModel)
                .filter(PestObservationModel.mission_id == mission_id)
                .order_by(PestObservationModel.observed_at.desc()).limit(200).all())
@@ -373,6 +382,7 @@ def field_overview(
     mode: Literal["SIMULATED", "LIVE"] = "SIMULATED",
     db: Session = Depends(get_db),
 ):
+    _ensure_field_schema(db)
     persisted = (db.query(FieldCheckpointModel)
                  .filter(FieldCheckpointModel.mission_id == mission_id)
                  .order_by(FieldCheckpointModel.sequence).all())

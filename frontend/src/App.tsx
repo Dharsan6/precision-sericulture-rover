@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { Component, useState, useEffect, useCallback, type ReactNode } from 'react';
 import { Navbar } from './components/Navbar';
 import { Header } from './components/Header';
 import { OverviewView } from './views/OverviewView';
@@ -10,6 +10,30 @@ import { SamplesView } from './views/SamplesView';
 import { LandingPageView } from './views/LandingPageView';
 import { FieldIntelligenceView } from './views/FieldIntelligenceView';
 import { SoilIntelligenceView } from './views/SoilIntelligenceView';
+
+class ViewErrorBoundary extends Component<{ children: ReactNode }, { error: string }> {
+  state = { error: '' };
+  static getDerivedStateFromError(err: Error) {
+    return { error: err?.message || 'Unexpected rendering error' };
+  }
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="p-6 rounded-2xl border border-rose-500/40 bg-rose-500/10 text-rose-200 space-y-2">
+          <h3 className="font-bold text-sm">View Rendering Error</h3>
+          <p className="text-xs font-mono text-rose-300">{this.state.error}</p>
+          <button
+            onClick={() => this.setState({ error: '' })}
+            className="px-3 py-1.5 rounded bg-rose-600 text-white text-xs font-semibold"
+          >
+            Retry View
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 export function App() {
   const [currentRoute, setCurrentRoute] = useState<'landing' | 'app'>(() => {
@@ -119,7 +143,9 @@ export function App() {
       <div className="flex-1 flex flex-col min-w-0">
         <Header onReturnHome={navigateToLanding} />
         <main className="flex-1 p-6 overflow-y-auto">
-          {renderActiveView()}
+          <ViewErrorBoundary key={activeTab}>
+            {renderActiveView()}
+          </ViewErrorBoundary>
         </main>
       </div>
     </div>
