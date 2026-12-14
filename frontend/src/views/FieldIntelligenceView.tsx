@@ -142,6 +142,7 @@ export function FieldIntelligenceView() {
   const [working, setWorking] = useState(false);
   const container = useRef<HTMLDivElement>(null);
   const busy = useRef(false);
+  const runBaseline = useRef(new Map<string, string | null>());
   const selected = overview?.waypoints.find(w => w.id === selectedId);
   const leafletError = useLeaflet(container, overview, setSelectedId);
 
@@ -201,8 +202,10 @@ export function FieldIntelligenceView() {
           encodeURIComponent(missionId) + '&mode=SIMULATED');
         if (check.ok) {
           const latest = await check.json() as FieldOverview;
+          const newlySampled = latest.waypoints.filter(w => w.sample_id &&
+            runBaseline.current.get(w.id) !== w.sample_id).length;
           if (latest.summary.checkpoints_total > 0 &&
-              latest.summary.checkpoints_completed >= latest.summary.checkpoints_total) {
+              newlySampled >= latest.summary.checkpoints_total) {
             setRunning(false);
             setCompleted(true);
           }
@@ -260,7 +263,7 @@ export function FieldIntelligenceView() {
           {leafletError && <p className="p-3 text-amber-300 text-xs">{leafletError}</p>}
           <div className="p-4 flex flex-wrap items-center gap-2">
             {mode === 'SIMULATED' && <>
-              <button onClick={() => { setCompleted(false); setRunning(!running); }} className="flex gap-2 items-center px-4 py-2 rounded-lg bg-emerald-600 text-slate-950 font-bold text-sm">{running ? <CircleStop size={16}/> : <Play size={16}/>} {running ? 'Pause simulation' : 'Auto-run simulation'}</button>
+              <button onClick={() => { if (!running) runBaseline.current = new Map(overview?.waypoints.map(w => [w.id, w.sample_id]) || []); setCompleted(false); setRunning(!running); }} className="flex gap-2 items-center px-4 py-2 rounded-lg bg-emerald-600 text-slate-950 font-bold text-sm">{running ? <CircleStop size={16}/> : <Play size={16}/>} {running ? 'Pause simulation' : 'Auto-run simulation'}</button>
               <button disabled={working} onClick={() => { setRunning(false); setCompleted(false); void action('/api/simulator/reset'); }} className="px-3 py-2 rounded-lg bg-slate-700 text-sm">Reset</button>
               <button disabled={working} onClick={() => { setRunning(false); void action('/api/simulator/estop'); }} className="px-3 py-2 rounded-lg bg-rose-700 text-sm">Emergency stop</button>
             </>}
