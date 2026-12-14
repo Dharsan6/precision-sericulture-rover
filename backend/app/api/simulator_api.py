@@ -103,3 +103,34 @@ def reset_simulator():
 def estop_simulator():
     sim_instance.trigger_estop()
     return {"message": "Emergency Stop activated"}
+
+
+@router.post("/run_mission")
+def run_mission(db: Session = Depends(get_db)):
+    """Run an entire simulated 8-point sampling mission without deleting prior records.
+
+    This API controls only the Python MOCK state machine, never the physical ESP32.
+    The capped loop and E-stop state guard prevent a runaway demo.
+    """
+    status = sim_instance.get_status()
+    if status["rover_state"] == "EMERGENCY_STOP" or status["hardware"]["estop"]:
+        return {"completed": False, "reason": "EMERGENCY_STOP", "steps": 0,
+                "samples": [], "status": status}
+
+    sample_ids = set()
+    total = status["total_waypoints"]
+    step_count = 0
+    for step_count in range(1, 601):
+        status = step_simulator(db)
+        if status["hardware"]["estop"] or status["rover_state"] == "EMERGENCY_STOP":
+            return {"completed": False, "reason": "EMERGENCY_STOP",
+                    "steps": step_count, "samples": sorted(sample_ids), "status": status}
+        t = status.get("latest_telemetry")
+        if t:
+            sample_ids.add(t["sample_id"])
+        if len(sample_ids) >= total and status["rover_state"] == "TRANSIT":
+            return {"completed": True, "reason": "ALL_WAYPOINTS_SAMPLED",
+                    "steps": step_count, "samples": sorted(sample_ids), "status": status}
+
+    return {"completed": False, "reason": "MAX_STEPS_REACHED",
+            "steps": step_count, "samples": sorted(sample_ids), "status": status}
