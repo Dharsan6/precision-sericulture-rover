@@ -258,6 +258,7 @@ export function FieldIntelligenceView() {
         <div className="flex gap-2 items-center">
           <button onClick={() => { setMode('SIMULATED'); setRunning(false); setCompleted(false); }} className={'px-3 py-2 rounded-lg border text-sm ' + (mode === 'SIMULATED' ? 'border-emerald-500 text-emerald-300 bg-emerald-500/10' : 'border-slate-700')}>Simulation</button>
           <button onClick={() => { setMode('LIVE'); setRunning(false); setCompleted(false); }} className={'px-3 py-2 rounded-lg border text-sm ' + (mode === 'LIVE' ? 'border-emerald-500 text-emerald-300 bg-emerald-500/10' : 'border-slate-700')}>Live GPS reports</button>
+          <a href={API + '/api/field/report.csv?mission_id=' + encodeURIComponent(missionId) + '&mode=' + mode} className="rounded-lg border border-sky-700 px-3 py-2 text-xs font-semibold text-sky-300 hover:bg-sky-900/40">Export CSV</a>
           <button title="Refresh" onClick={() => void refresh()} className="rounded-lg border border-slate-700 p-2"><RefreshCw size={18}/></button>
         </div>
       </div>
