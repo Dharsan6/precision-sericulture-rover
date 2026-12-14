@@ -49,6 +49,8 @@ class FieldPositionInput(BaseModel):
     heading_deg: float = Field(default=0, ge=0, le=360)
     speed_mps: float = Field(default=0, ge=0)
     battery_soc: Optional[float] = Field(default=None, ge=0, le=100)
+    gps_fix: Literal["3D_FIX", "RTK_FIX"]
+    horizontal_accuracy_m: float = Field(ge=0, le=25)
 
 
 
