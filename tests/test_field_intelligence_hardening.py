@@ -102,8 +102,9 @@ def test_sensor_rejects_missing_auth_and_stale_or_invalid_positions(context):
 
 def test_live_position_stale_is_visible(context):
     headers = {"X-Rover-Token": "integration-test-key"}
-    body = {"mission_id": "FIELD_TEST", "latitude": 11.3921, "longitude": 77.7342}
+    body = {"mission_id": "FIELD_TEST", "latitude": 11.3921, "longitude": 77.7342, "gps_fix": "3D_FIX", "horizontal_accuracy_m": 3}
     assert context.post("/api/field/position", json=body, headers=headers).status_code == 201
+    assert context.post("/api/field/position", json={**body, "gps_fix": "NO_FIX"}, headers=headers).status_code == 422
     res = context.get("/api/field/overview?mission_id=FIELD_TEST&mode=LIVE")
     assert res.status_code == 200
     assert res.json()["connection"] == "REPORTED_RECENTLY"
