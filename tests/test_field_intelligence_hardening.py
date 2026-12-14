@@ -127,3 +127,37 @@ def test_full_eight_checkpoint_simulator_cycle():
             break
     assert len(visited) == 8
     assert not machine.hardware.estop
+
+
+
+def test_one_click_full_mission_and_report(context):
+    context.post("/api/simulator/reset")
+    response = context.post("/api/simulator/run_mission")
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["completed"], result["reason"]
+    assert len(result["samples"]) == 8
+    overview = context.get("/api/field/overview?mission_id=M001&mode=SIMULATED").json()
+    assert overview["summary"]["checkpoints_completed"] == 8
+    export = context.get("/api/field/report.csv?mission_id=M001&mode=SIMULATED")
+    assert export.status_code == 200
+    assert "text/csv" in export.headers["content-type"]
+    assert "UNVALIDATED" in export.text
+    assert "S_ROV_" in export.text
+    # Existing samples survive a simulator reset.
+    context.post("/api/simulator/reset")
+    assert context.get("/api/field/overview?mission_id=M001&mode=SIMULATED").json()["summary"]["sample_count"] == 8
+
+
+def test_pest_observation_is_non_prescriptive(context):
+    headers = {"X-Rover-Token": "integration-test-key"}
+    context.post("/api/field/checkpoints", json=wp(), headers=headers)
+    data = {"mission_id": "FIELD_TEST", "checkpoint_id": "CP-01",
+            "crop_stage": "young shoots", "symptoms": "spots on mulberry leaves",
+            "suspected_pest": "unknown"}
+    resp = context.post("/api/field/pest-observations", json=data, headers=headers)
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["pesticide_dose"] is None
+    listed = context.get("/api/field/pest-observations?mission_id=FIELD_TEST")
+    assert listed.status_code == 200
+    assert listed.json()[0]["diagnosis_verified"] is False
