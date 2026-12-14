@@ -8,6 +8,7 @@ import { SpatialMLView } from './views/SpatialMLView';
 import { PrescriptionsView } from './views/PrescriptionsView';
 import { SamplesView } from './views/SamplesView';
 import { LandingPageView } from './views/LandingPageView';
+import { FieldIntelligenceView } from './views/FieldIntelligenceView';
 
 export function App() {
   const [currentRoute, setCurrentRoute] = useState<'landing' | 'app'>(() => {
@@ -79,6 +80,8 @@ export function App() {
         return <OverviewView onNavigate={(tab) => handleTabChange(tab)} />;
       case 'rover':
         return <RoverControlView />;
+      case 'field':
+        return <FieldIntelligenceView />;
       case 'agronomy':
         return <AgronomyView />;
       case 'spatial':

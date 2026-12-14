@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from backend.app.config import settings
 from backend.app.database.connection import engine, Base, run_idempotent_migrations
-from backend.app.api import telemetry, samples, analysis, predictions, prescriptions, simulator_api, missions, dataset_api
+from backend.app.api import telemetry, samples, analysis, predictions, prescriptions, simulator_api, missions, dataset_api, field_intelligence
 
 # Setup logging
 logging.basicConfig(level=settings.LOG_LEVEL, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
@@ -44,6 +44,7 @@ app.include_router(prescriptions.router)
 app.include_router(simulator_api.router)
 app.include_router(missions.router)
 app.include_router(dataset_api.router)
+app.include_router(field_intelligence.router)
 
 @app.get("/health", tags=["System"])
 def health_check():
