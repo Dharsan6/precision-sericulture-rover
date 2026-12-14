@@ -72,6 +72,12 @@ class RoverStateMachine:
 
     def reset(self):
         self.current_state = RoverState.TRANSIT
+        self.current_waypoint_index = 0
+        self.current_telemetry = None
+        self.last_state_change = datetime.utcnow()
+        # Move the simulator back to its initial location without altering archived samples.
+        if isinstance(self.gps, MockGPS):
+            self.gps = MockGPS()
         if hasattr(self.hardware, "reset_estop"):
             self.hardware.reset_estop()
         else:
