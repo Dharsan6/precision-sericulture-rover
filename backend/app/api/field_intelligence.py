@@ -252,13 +252,39 @@ def list_pest_observations(mission_id: str = Query(min_length=1, max_length=100)
                .order_by(PestObservationModel.observed_at.desc()).limit(200).all())
     return [
         {"id": p.id, "checkpoint_id": p.checkpoint_id,
+         "observed_at": p.observed_at.isoformat() if p.observed_at else None,
          "crop_stage": p.crop_stage, "symptoms": p.symptoms,
          "suspected_pest": p.suspected_pest,
          "diagnosis_verified": p.diagnosis_verified,
+         "agronomist_review": p.agronomist_review,
          "pesticide_dose": None,
          "status": "AWAITING_EXPERT_DIAGNOSIS" if not p.diagnosis_verified else "EXPERT_REVIEWED"}
         for p in entries
     ]
+
+
+class PestReviewInput(BaseModel):
+    diagnosis_verified: bool
+    agronomist_review: str = Field(min_length=3, max_length=1200)
+
+
+@router.patch("/pest-observations/{obs_id}/review")
+def review_pest_observation(obs_id: int, payload: PestReviewInput,
+                            x_rover_token: Optional[str] = Header(default=None),
+                            db: Session = Depends(get_db)):
+    _authorize_rover_token(x_rover_token)
+    item = db.query(PestObservationModel).filter(PestObservationModel.id == obs_id).first()
+    if not item:
+        raise HTTPException(status_code=404, detail="Pest observation not found")
+    item.diagnosis_verified = payload.diagnosis_verified
+    item.agronomist_review = payload.agronomist_review
+    db.commit()
+    return {
+        "id": item.id,
+        "diagnosis_verified": item.diagnosis_verified,
+        "agronomist_review": item.agronomist_review,
+        "status": "EXPERT_REVIEWED" if item.diagnosis_verified else "AWAITING_EXPERT_DIAGNOSIS",
+    }
 
 
 @router.get("/pest-guidance")
@@ -330,15 +356,16 @@ def field_overview(
         return "AUTHENTICATED_SENSOR_REPORT_UNVERIFIED" if row.sample_id in verified_ids else provenance(row)
     observations = [{**as_point(r), "source": origin(r)} for r in reversed(rows)]
     checkpoints = []
-    for wp in waypoints:
+    for idx, wp in enumerate(waypoints, start=1):
         explicit_ids = {e.sample_id for e in verified_evidence if e.checkpoint_id == wp["id"]}
         matches = [r for r in rows if (r.sample_id in explicit_ids if mode == "LIVE"
                    else distance_m(r.latitude, r.longitude, wp["lat"], wp["lon"]) <= 20)]
         match = max(matches, key=lambda r: r.timestamp or datetime.min) if matches else None
         checkpoints.append({
-            "id": wp["id"], "description": wp["desc"],
+            "id": wp["id"], "sequence": wp.get("sequence", idx), "description": wp["desc"],
             "latitude": wp["lat"], "longitude": wp["lon"],
             "sample_id": match.sample_id if match else None,
+            "timestamp": match.timestamp.isoformat() if match and match.timestamp else None,
             "source": origin(match) if match else None,
             "status": "SAMPLED" if match else "PENDING",
         })
@@ -351,9 +378,11 @@ def field_overview(
         gps = status["gps"]
         rover = {
             "latitude": gps["latitude"], "longitude": gps["longitude"],
+            "heading_deg": gps.get("heading_deg", 0.0),
             "rover_state": status["rover_state"],
             "waypoint_index": status["waypoint_index"],
             "battery_soc": status["hardware"]["battery_soc"],
+            "timestamp": status.get("timestamp"),
             "source": "SIMULATED",
         }
         position = (gps["latitude"], gps["longitude"])
@@ -371,10 +400,13 @@ def field_overview(
             connection = "REPORTED_RECENTLY" if 0 <= age <= 20 else "STALE"
             rover = {
                 "latitude": latest.latitude, "longitude": latest.longitude,
+                "heading_deg": latest.heading_deg or 0.0,
+                "speed_mps": latest.speed_mps or 0.0,
                 "rover_state": "REPORTED_POSITION",
                 "waypoint_index": None,
                 "battery_soc": latest.battery_soc,
                 "timestamp": latest.timestamp.isoformat(),
+                "last_seen_age_s": round(max(0.0, age), 1),
                 "source": "AUTHENTICATED_POSITION_REPORT",
             }
             track = [{"latitude": p.latitude, "longitude": p.longitude}
@@ -456,30 +488,125 @@ def checkpoint_diagnosis(sample_id: str, db: Session = Depends(get_db)):
     )
     analysis = agronomy_engine.evaluate_sample(payload)
     evidence = db.query(FieldSampleEvidence).filter(FieldSampleEvidence.sample_id == sample_id).first()
+    measured = {
+        "ph": sample.ph, "ec": sample.ec, "moisture": sample.moisture,
+        "temperature": sample.temperature, "nitrogen": sample.nitrogen,
+        "phosphorus": sample.phosphorus, "potassium": sample.potassium,
+        "organic_carbon": sample.organic_carbon,
+    }
+    missing_fields = [k for k, v in measured.items() if v is None]
+    findings = []
+    if analysis.ph_status == "LOW":
+        findings.append(f"Acidic soil (pH {sample.ph:.2f} < {agronomy_engine.targets['ph_min']}). Optimal mulberry range is {agronomy_engine.targets['ph_min']}–{agronomy_engine.targets['ph_max']}.")
+    elif analysis.ph_status == "HIGH":
+        findings.append(f"Alkaline soil (pH {sample.ph:.2f} > {agronomy_engine.targets['ph_max']}). Optimal mulberry range is {agronomy_engine.targets['ph_min']}–{agronomy_engine.targets['ph_max']}.")
+    else:
+        findings.append(f"Soil pH ({sample.ph:.2f}) is within the optimal mulberry range.")
+    if analysis.ec_status == "HIGH":
+        findings.append(f"Elevated salinity (EC {sample.ec:.2f} dS/m >= {agronomy_engine.targets['ec_max']} dS/m).")
+    else:
+        findings.append(f"Electrical conductivity ({sample.ec:.2f} dS/m) is within normal threshold.")
+    if analysis.n_deficiency > 0:
+        findings.append(f"Nitrogen shortfall of {analysis.n_deficiency:.1f} against configured target ({agronomy_engine.targets['n']}).")
+    if analysis.p_deficiency > 0:
+        findings.append(f"Phosphorus shortfall of {analysis.p_deficiency:.1f} against configured target ({agronomy_engine.targets['p']}).")
+    if analysis.k_deficiency > 0:
+        findings.append(f"Potassium shortfall of {analysis.k_deficiency:.1f} against configured target ({agronomy_engine.targets['k']}).")
+    if missing_fields:
+        findings.append(f"Unmeasured sensor fields (no mock substitution displayed): {', '.join(missing_fields)}.")
     return {
         "sample_id": sample_id, "mission_id": sample.mission_id,
         "timestamp": sample.timestamp.isoformat() if sample.timestamp else None,
+        "coordinates": {"latitude": sample.latitude, "longitude": sample.longitude},
         "source": "AUTHENTICATED_SENSOR_REPORT_UNVERIFIED" if evidence else provenance(sample),
-        "measured": {
-            "ph": sample.ph, "ec": sample.ec, "moisture": sample.moisture,
-            "temperature": sample.temperature, "nitrogen": sample.nitrogen,
-            "phosphorus": sample.phosphorus, "potassium": sample.potassium,
-            "organic_carbon": sample.organic_carbon,
-        },
+        "measured": measured,
+        "missing_fields": missing_fields,
         "targets": agronomy_engine.targets,
+        "findings": findings,
         "analysis": analysis.model_dump(mode="json"),
         "recommendations": {
             "nutrients": [
-                {"name": "Urea", "amount_kg_ha": analysis.urea_requirement},
-                {"name": "SSP", "amount_kg_ha": analysis.ssp_requirement},
-                {"name": "MOP", "amount_kg_ha": analysis.mop_requirement},
+                {"name": "Urea (46% N)", "amount_kg_ha": analysis.urea_requirement},
+                {"name": "SSP (16% P2O5)", "amount_kg_ha": analysis.ssp_requirement},
+                {"name": "MOP (60% K2O)", "amount_kg_ha": analysis.mop_requirement},
             ],
             "pesticides": [],
             "pesticide_status": "NOT_ASSESSED",
             "pesticide_reason": "Soil pH, EC and NPK do not identify pests or disease. A verified pest diagnosis, crop stage, local registration and label instructions are required before any pesticide dose can be recommended.",
-            "warning": "Indicative research calculation only. The original code assumes soil nutrient readings are directly comparable to kg/ha fertilizer targets, and SSP/MOP oxide versus elemental nutrient conversions require correction. Do not apply these amounts without calibrated soil testing and agronomist review.",
+            "warning": "Indicative research calculation only (elemental P->P2O5 x2.291 and K->K2O x1.205 applied). ZTS-3002 readings in mg/kg are not directly equivalent to kg/ha targets without site-specific bulk-density and depth calibration. Require laboratory calibration and agronomist review before field application.",
         },
     }
+
+
+@router.get("/history")
+def checkpoint_history(
+    mission_id: str = Query(default="M001", max_length=100),
+    mode: Literal["SIMULATED", "LIVE"] = "SIMULATED",
+    db: Session = Depends(get_db),
+):
+    """Return diagnosed checkpoint history for a mission and mode."""
+    overview = field_overview(mission_id=mission_id, mode=mode, db=db)
+    samples = {
+        row.sample_id: row
+        for row in db.query(SoilObservationModel).filter(SoilObservationModel.mission_id == mission_id).all()
+    }
+    history = []
+    for cp in overview["waypoints"]:
+        sample = samples.get(cp["sample_id"]) if cp["sample_id"] else None
+        if not sample:
+            history.append({
+                "checkpoint_id": cp["id"],
+                "description": cp["description"],
+                "status": cp["status"],
+                "sample_id": None,
+                "source": cp["source"],
+                "timestamp": None,
+                "latitude": cp["latitude"],
+                "longitude": cp["longitude"],
+                "overall_soil_status": None,
+                "ph": None,
+                "ec": None,
+                "nitrogen": None,
+                "phosphorus": None,
+                "potassium": None,
+            })
+            continue
+        payload = SoilTelemetryBase(
+            sample_id=sample.sample_id, mission_id=sample.mission_id,
+            timestamp=sample.timestamp or datetime.utcnow(),
+            latitude=sample.latitude, longitude=sample.longitude,
+            ph=sample.ph, ec=sample.ec, moisture=sample.moisture,
+            temperature=sample.temperature if sample.temperature is not None else 26.5,
+            nitrogen=sample.nitrogen, phosphorus=sample.phosphorus,
+            potassium=sample.potassium,
+            organic_carbon=sample.organic_carbon if sample.organic_carbon is not None else 0.72,
+            soil_health_index=sample.soil_health_index if sample.soil_health_index is not None else 80,
+            rover_state=sample.rover_state or "INTERROGATION",
+        )
+        res = agronomy_engine.evaluate_sample(payload)
+        history.append({
+            "checkpoint_id": cp["id"],
+            "description": cp["description"],
+            "status": cp["status"],
+            "sample_id": sample.sample_id,
+            "source": cp["source"],
+            "timestamp": sample.timestamp.isoformat() if sample.timestamp else None,
+            "latitude": sample.latitude,
+            "longitude": sample.longitude,
+            "overall_soil_status": res.overall_soil_status,
+            "ph": sample.ph,
+            "ec": sample.ec,
+            "moisture": sample.moisture,
+            "temperature": sample.temperature,
+            "nitrogen": sample.nitrogen,
+            "phosphorus": sample.phosphorus,
+            "potassium": sample.potassium,
+            "soil_health_index": sample.soil_health_index,
+            "n_deficiency": res.n_deficiency,
+            "p_deficiency": res.p_deficiency,
+            "k_deficiency": res.k_deficiency,
+        })
+    return {"mission_id": mission_id, "mode": mode, "checkpoints": history}
 
 
 @router.post("/position", status_code=201)

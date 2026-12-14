@@ -1,19 +1,24 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
 import { AlertTriangle, Bot, CircleStop, FlaskConical, MapPinned, Play, RefreshCw, Sprout } from 'lucide-react';
 
 type Point = { latitude: number; longitude: number };
-type Checkpoint = Point & { id: string; description: string; sample_id: string | null; source: string | null; status: string };
+type Checkpoint = Point & { id: string; sequence?: number; description: string; sample_id: string | null; timestamp?: string | null; source: string | null; status: string };
 type Observation = Point & { sample_id: string; source: string; ph: number; ec: number };
 type FieldOverview = {
   mission_id: string; mode: 'SIMULATED' | 'LIVE'; connection: string;
-  rover: (Point & { source: string; rover_state: string; battery_soc: number | null }) | null;
+  rover: (Point & { source: string; rover_state: string; battery_soc: number | null; heading_deg?: number; timestamp?: string | null; last_seen_age_s?: number }) | null;
   track: Point[]; waypoints: Checkpoint[]; observations: Observation[];
   summary: { sample_count: number; checkpoints_completed: number; checkpoints_total: number };
 };
 type Diagnosis = {
   sample_id: string; source: string; timestamp: string | null;
+  coordinates?: { latitude: number; longitude: number };
   measured: Record<string, number | null>;
+  missing_fields?: string[];
   targets: Record<string, number>;
+  findings?: string[];
   analysis: { ph_status: string; ec_status: string; overall_soil_status: string; n_deficiency: number; p_deficiency: number; k_deficiency: number };
   recommendations: {
     nutrients: { name: string; amount_kg_ha: number }[];
@@ -38,61 +43,61 @@ function useLeaflet(
   data: FieldOverview | null,
   onSelect: (id: string) => void,
 ) {
-  const map = useRef<any>(null);
-  const roverMarker = useRef<any>(null);
-  const layers = useRef<any[]>([]);
+  const map = useRef<L.Map | null>(null);
+  const roverMarker = useRef<L.Marker | null>(null);
+  const layers = useRef<L.Layer[]>([]);
+  const framed = useRef(false);
   const onSelectRef = useRef(onSelect);
   const [error, setError] = useState('');
-  const [ready, setReady] = useState(false);
-  onSelectRef.current = onSelect;
 
   useEffect(() => {
-    let disposed = false;
-    const win = window as typeof window & { L?: any };
-    const initialize = () => {
-      if (disposed || !container.current || map.current || !win.L) return;
-      const L = win.L;
-      const instance = L.map(container.current, { zoomControl: true }).setView([11.3921, 77.7342], 17);
-      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-        maxZoom: 20, attribution: '&copy; OpenStreetMap contributors',
-      }).addTo(instance);
-      map.current = instance;
-      setReady(true);
-      setTimeout(() => instance.invalidateSize(), 0);
-    };
-    if (win.L) initialize();
-    else {
-      if (!document.getElementById('terra-leaflet-css')) {
-        const css = document.createElement('link');
-        css.id = 'terra-leaflet-css'; css.rel = 'stylesheet';
-        css.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
-        document.head.appendChild(css);
-      }
-      let script = document.getElementById('terra-leaflet-js') as HTMLScriptElement | null;
-      if (!script) {
-        script = document.createElement('script');
-        script.id = 'terra-leaflet-js';
-        script.src = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
-        script.async = true;
-        script.onerror = () => setError('Map library unavailable. Check the network connection.');
-        document.head.appendChild(script);
-      }
-      script.addEventListener('load', initialize);
-    }
+    onSelectRef.current = onSelect;
+  }, [onSelect]);
+
+  useEffect(() => {
+    if (!container.current || map.current) return;
+    const instance = L.map(container.current, { zoomControl: true }).setView([11.3921, 77.7342], 17);
+    const tileLayer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 20,
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+    });
+    tileLayer.on('tileerror', () => {
+      setError('OpenStreetMap tiles failed to load. Check network connectivity.');
+    });
+    tileLayer.on('tileload', () => {
+      setError(prev => (prev.includes('tiles') ? '' : prev));
+    });
+    tileLayer.addTo(instance);
+    map.current = instance;
+    setTimeout(() => instance.invalidateSize(), 0);
+
+    const observer = typeof ResizeObserver !== 'undefined'
+      ? new ResizeObserver(() => instance.invalidateSize())
+      : null;
+    if (observer && container.current) observer.observe(container.current);
+
     return () => {
-      disposed = true;
-      if (map.current) { map.current.remove(); map.current = null; }
+      observer?.disconnect();
+      instance.remove();
+      map.current = null;
+      roverMarker.current = null;
+      framed.current = false;
     };
   }, [container]);
 
   useEffect(() => {
-    const L = (window as typeof window & { L?: any }).L;
-    if (!data || !L || !map.current) return;
-    layers.current.forEach(layer => map.current.removeLayer(layer));
+    const currentMap = map.current;
+    if (!data || !currentMap) return;
+    layers.current.forEach(layer => currentMap.removeLayer(layer));
     layers.current = [];
-    const add = (layer: any) => { layer.addTo(map.current); layers.current.push(layer); };
-    const route = data.waypoints.map(w => [w.latitude, w.longitude]);
-    if (route.length >= 2) add(L.polyline(route, { color: '#38bdf8', weight: 3, dashArray: '6 8', opacity: 0.8 }));
+    const add = (layer: L.Layer) => {
+      layer.addTo(currentMap);
+      layers.current.push(layer);
+    };
+    const route: L.LatLngExpression[] = data.waypoints.map(w => [w.latitude, w.longitude]);
+    if (route.length >= 2) {
+      add(L.polyline(route, { color: '#38bdf8', weight: 3, dashArray: '6 8', opacity: 0.8 }));
+    }
     for (const wp of data.waypoints) {
       const done = wp.status === 'SAMPLED';
       const circle = L.circleMarker([wp.latitude, wp.longitude], {
@@ -104,7 +109,7 @@ function useLeaflet(
       add(circle);
     }
     if (data.track.length > 1) {
-      add(L.polyline(data.track.map(p => [p.latitude, p.longitude]),
+      add(L.polyline(data.track.map(p => [p.latitude, p.longitude] as L.LatLngExpression),
         { color: '#22c55e', weight: 4, opacity: 0.95 }));
     }
     if (data.rover) {
@@ -115,19 +120,25 @@ function useLeaflet(
             html: '<div style="background:#0f172a;border:2px solid #a7f3d0;border-radius:50%;width:36px;height:36px;display:flex;align-items:center;justify-content:center;font-size:19px;box-shadow:0 4px 18px #0006">🤖</div>',
             className: '', iconSize: [40, 40], iconAnchor: [20, 20],
           }),
-        }).addTo(map.current);
+        }).addTo(currentMap);
       } else roverMarker.current.setLatLng(location);
       roverMarker.current.bindTooltip(data.rover.source + ' rover position');
     } else if (roverMarker.current) {
-      map.current.removeLayer(roverMarker.current);
+      currentMap.removeLayer(roverMarker.current);
       roverMarker.current = null;
     }
-    if (!((map.current as any).__terraFramed)) {
-      const coords = route.length ? route : data.rover ? [[data.rover.latitude, data.rover.longitude]] : [];
-      if (coords.length) map.current.fitBounds(L.latLngBounds(coords).pad(0.35), { maxZoom: 18 });
-      (map.current as any).__terraFramed = true;
+    if (!framed.current) {
+      const coords: L.LatLngExpression[] = route.length
+        ? route
+        : data.rover
+          ? [[data.rover.latitude, data.rover.longitude]]
+          : [];
+      if (coords.length) {
+        currentMap.fitBounds(L.latLngBounds(coords).pad(0.35), { maxZoom: 18 });
+        framed.current = true;
+      }
     }
-  }, [data, error, ready]);
+  }, [data]);
   return error;
 }
 
@@ -280,9 +291,19 @@ export function FieldIntelligenceView() {
       {mode === 'LIVE' && <div className="text-xs bg-sky-900/30 border border-sky-700/40 text-sky-200 rounded-lg p-3">Live mode displays authenticated position reports only. It cannot make the ESP32's placeholder GPS or sensor readings real. Integrate a genuine GNSS/Modbus publisher to enable physical tracking.</div>}
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-5">
         <section className="xl:col-span-2 bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
-          <div className="p-4 flex justify-between items-center">
+          <div className="p-4 flex flex-wrap justify-between items-center gap-2">
             <div><h3 className="font-bold">Field map</h3><p className="text-xs text-slate-400">Blue dashed route: planned checkpoints · Green trail: reported movement</p></div>
-            <div className="text-xs text-slate-300 flex items-center gap-2"><Bot size={17}/>{overview?.rover?.rover_state || 'No position'}</div>
+            <div className="text-xs text-slate-300 flex flex-wrap items-center gap-3">
+              <span className="flex items-center gap-1.5"><Bot size={16} className="text-emerald-400" />{overview?.rover?.rover_state || 'No position'}</span>
+              {overview?.rover && (
+                <>
+                  <span className="font-mono text-slate-400">{overview.rover.latitude.toFixed(5)}, {overview.rover.longitude.toFixed(5)}</span>
+                  <span className="font-mono text-slate-400">Hdg {Math.round(overview.rover.heading_deg ?? 0)}°</span>
+                  {overview.rover.battery_soc != null && <span className="text-emerald-300">Batt {overview.rover.battery_soc.toFixed(0)}%</span>}
+                  {overview.rover.last_seen_age_s != null && <span className="text-slate-400">Seen {overview.rover.last_seen_age_s}s ago</span>}
+                </>
+              )}
+            </div>
           </div>
           <div ref={container} className="w-full bg-slate-800" style={{ height: 480 }} aria-label="Interactive map of rover waypoints" />
           {leafletError && <p className="p-3 text-amber-300 text-xs">{leafletError}</p>}
@@ -314,7 +335,18 @@ export function FieldIntelligenceView() {
         {!selected && <p className="text-sm text-slate-400">Select a checkpoint on the map or in the list to compare its soil readings against configured mulberry targets.</p>}
         {selected && !selected.sample_id && <p className="text-amber-300 text-sm">This checkpoint has not produced a recorded sample. Values and recommendations will appear only after sampling.</p>}
         {diagnosis && selected?.sample_id === diagnosis.sample_id && <>
-          <div className="flex gap-2 flex-wrap text-xs"><span className="rounded bg-slate-800 px-2 py-1">Sample: {diagnosis.sample_id}</span><span className="rounded bg-slate-800 px-2 py-1">Source: {diagnosis.source}</span><span className="rounded bg-slate-800 px-2 py-1">Diagnosis: {diagnosis.analysis.overall_soil_status}</span></div>
+          <div className="flex gap-2 flex-wrap text-xs">
+            <span className="rounded bg-slate-800 px-2 py-1">Sample: {diagnosis.sample_id}</span>
+            <span className="rounded bg-slate-800 px-2 py-1">Source: {diagnosis.source}</span>
+            <span className="rounded bg-slate-800 px-2 py-1">Diagnosis: {diagnosis.analysis.overall_soil_status}</span>
+            {diagnosis.timestamp && <span className="rounded bg-slate-800 px-2 py-1">Sampled: {new Date(diagnosis.timestamp).toLocaleString()}</span>}
+            {diagnosis.coordinates && <span className="rounded bg-slate-800 px-2 py-1 font-mono">{diagnosis.coordinates.latitude.toFixed(5)}, {diagnosis.coordinates.longitude.toFixed(5)}</span>}
+          </div>
+          {diagnosis.findings && diagnosis.findings.length > 0 && (
+            <ul className="text-xs text-slate-300 bg-slate-800/60 border border-slate-700/60 rounded-xl p-3 space-y-1 list-disc list-inside">
+              {diagnosis.findings.map((f, idx) => <li key={idx}>{f}</li>)}
+            </ul>
+          )}
           <div className="overflow-x-auto"><table className="w-full text-sm text-left"><thead className="text-slate-400 border-b border-slate-700"><tr><th className="py-2">Parameter</th><th>Extracted</th><th>Configured target</th></tr></thead><tbody>
             {metrics.map(item => <tr key={item.id} className="border-b border-slate-800"><td className="py-3">{item.label}</td><td>{fmt(diagnosis.measured[item.id])} {item.unit}</td><td>{item.target(diagnosis.targets)} {item.unit}</td></tr>)}
           </tbody></table></div>
