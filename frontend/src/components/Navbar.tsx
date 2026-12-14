@@ -6,6 +6,7 @@ import {
   MapPin,
   FileSpreadsheet,
   Database,
+  FlaskConical,
   Cpu,
   Home
 } from 'lucide-react';
@@ -20,6 +21,8 @@ export const Navbar: React.FC<NavbarProps> = ({ activeTab, setActiveTab, onRetur
   const navItems = [
     { id: 'overview', label: 'Dashboard', icon: LayoutDashboard },
     { id: 'rover', label: 'Rover Telemetry & State', icon: Bot },
+    { id: 'field', label: 'Field Map & Checkpoints', icon: MapPin },
+    { id: 'soil', label: 'Soil Intelligence', icon: FlaskConical },
     { id: 'agronomy', label: 'Mulberry Agronomy', icon: Sprout },
     { id: 'spatial', label: 'Spatial ML Predictions', icon: MapPin },
     { id: 'prescriptions', label: 'Fertilizer Prescriptions', icon: FileSpreadsheet },

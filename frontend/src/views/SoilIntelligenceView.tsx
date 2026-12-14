@@ -1,0 +1,501 @@
+import { useCallback, useEffect, useState } from 'react';
+import {
+  AlertTriangle,
+  Bug,
+  Download,
+  FlaskConical,
+  History,
+  MapPin,
+  RefreshCw,
+  ShieldAlert,
+  Sprout,
+} from 'lucide-react';
+import { HeatmapCanvas } from '../components/HeatmapCanvas';
+import { apiService } from '../services/api';
+import type { SpatialGridResponse } from '../types/telemetry';
+
+const API = (import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000').replace(/\/$/, '');
+
+type HistoryCheckpoint = {
+  checkpoint_id: string;
+  description: string;
+  status: string;
+  sample_id: string | null;
+  source: string | null;
+  timestamp: string | null;
+  latitude: number;
+  longitude: number;
+  overall_soil_status: string | null;
+  ph: number | null;
+  ec: number | null;
+  moisture?: number | null;
+  temperature?: number | null;
+  nitrogen: number | null;
+  phosphorus: number | null;
+  potassium: number | null;
+  soil_health_index?: number | null;
+  n_deficiency?: number;
+  p_deficiency?: number;
+  k_deficiency?: number;
+};
+
+type Diagnosis = {
+  sample_id: string;
+  mission_id: string;
+  source: string;
+  timestamp: string | null;
+  coordinates?: { latitude: number; longitude: number };
+  measured: Record<string, number | null>;
+  missing_fields?: string[];
+  targets: Record<string, number>;
+  findings?: string[];
+  analysis: {
+    ph_status: string;
+    ec_status: string;
+    overall_soil_status: string;
+    n_deficiency: number;
+    p_deficiency: number;
+    k_deficiency: number;
+    soil_health_index: number;
+    sericulture_economic_impact: string;
+  };
+  recommendations: {
+    nutrients: { name: string; amount_kg_ha: number }[];
+    pesticides: string[];
+    pesticide_status: string;
+    pesticide_reason: string;
+    warning: string;
+  };
+};
+
+type PestObs = {
+  id: number;
+  checkpoint_id: string;
+  observed_at?: string | null;
+  crop_stage: string;
+  symptoms: string;
+  suspected_pest: string | null;
+  diagnosis_verified: boolean;
+  agronomist_review?: string | null;
+  status: string;
+};
+
+const fmt = (value: number | null | undefined, digits = 2) =>
+  value == null ? 'Not measured' : Number(value).toFixed(digits);
+
+const METRIC_ROWS = [
+  { key: 'ph', label: 'Soil pH', unit: '', target: (t: Record<string, number>) => `${fmt(t.ph_min)} – ${fmt(t.ph_max)}` },
+  { key: 'ec', label: 'Electrical Conductivity (EC)', unit: 'dS/m', target: (t: Record<string, number>) => `< ${fmt(t.ec_max)}` },
+  { key: 'nitrogen', label: 'Nitrogen (N)', unit: 'kg/ha*', target: (t: Record<string, number>) => fmt(t.n) },
+  { key: 'phosphorus', label: 'Phosphorus (P)', unit: 'kg/ha*', target: (t: Record<string, number>) => fmt(t.p) },
+  { key: 'potassium', label: 'Potassium (K)', unit: 'kg/ha*', target: (t: Record<string, number>) => fmt(t.k) },
+  { key: 'moisture', label: 'Soil Moisture', unit: '%', target: () => 'No calibrated target' },
+  { key: 'temperature', label: 'Soil Temperature', unit: '°C', target: () => 'No calibrated target' },
+  { key: 'organic_carbon', label: 'Organic Carbon', unit: '%', target: () => 'Lab validation required' },
+];
+
+export function SoilIntelligenceView() {
+  const [missionId, setMissionId] = useState('M001');
+  const [mode, setMode] = useState<'SIMULATED' | 'LIVE'>('SIMULATED');
+  const [missions, setMissions] = useState<{ mission_id: string; mission_name: string }[]>([]);
+  const [history, setHistory] = useState<HistoryCheckpoint[]>([]);
+  const [selectedCheckpointId, setSelectedCheckpointId] = useState('');
+  const [diagnosis, setDiagnosis] = useState<Diagnosis | null>(null);
+  const [pestObs, setPestObs] = useState<PestObs[]>([]);
+  const [pestGuidance, setPestGuidance] = useState<{ status: string; reason: string } | null>(null);
+  const [spatialModel, setSpatialModel] = useState<'EfficientNet' | 'RandomForest' | 'IDW'>('EfficientNet');
+  const [spatialParam, setSpatialParam] = useState<'predicted_n_deficiency' | 'predicted_p_deficiency' | 'predicted_k_deficiency' | 'predicted_ph' | 'predicted_ec'>('predicted_n_deficiency');
+  const [spatialData, setSpatialData] = useState<SpatialGridResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    fetch(API + '/api/missions')
+      .then(r => (r.ok ? r.json() : []))
+      .then(list => { if (Array.isArray(list)) setMissions(list); })
+      .catch(() => setMissions([]));
+
+    fetch(API + '/api/field/pest-guidance')
+      .then(r => (r.ok ? r.json() : null))
+      .then(g => { if (g) setPestGuidance(g); })
+      .catch(() => setPestGuidance(null));
+  }, []);
+
+  const loadHistory = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [histRes, pestRes] = await Promise.all([
+        fetch(`${API}/api/field/history?mission_id=${encodeURIComponent(missionId)}&mode=${mode}`),
+        fetch(`${API}/api/field/pest-observations?mission_id=${encodeURIComponent(missionId)}`),
+      ]);
+      if (!histRes.ok) throw new Error(`History API returned ${histRes.status}`);
+      const histJson = await histRes.json() as { checkpoints: HistoryCheckpoint[] };
+      setHistory(histJson.checkpoints || []);
+      if (pestRes.ok) {
+        setPestObs(await pestRes.json());
+      }
+      setError('');
+    } catch (e) {
+      setError('Unable to load Soil Intelligence data: ' + String(e));
+    } finally {
+      setLoading(false);
+    }
+  }, [missionId, mode]);
+
+  useEffect(() => {
+    void loadHistory();
+  }, [loadHistory]);
+
+  useEffect(() => {
+    if (!selectedCheckpointId && history.length > 0) {
+      const firstSampled = history.find(h => h.sample_id) || history[0];
+      setSelectedCheckpointId(firstSampled.checkpoint_id);
+    }
+  }, [history, selectedCheckpointId]);
+
+  const selected = history.find(h => h.checkpoint_id === selectedCheckpointId) || null;
+
+  useEffect(() => {
+    if (!selected?.sample_id) {
+      setDiagnosis(null);
+      return;
+    }
+    let active = true;
+    fetch(`${API}/api/field/checkpoints/${encodeURIComponent(selected.sample_id)}`)
+      .then(r => { if (!r.ok) throw new Error('Diagnosis unavailable'); return r.json(); })
+      .then(d => { if (active) setDiagnosis(d as Diagnosis); })
+      .catch(e => { if (active) setError(String(e)); });
+    return () => { active = false; };
+  }, [selected?.sample_id]);
+
+  useEffect(() => {
+    let active = true;
+    apiService.getSpatialPredictions(spatialModel)
+      .then(res => { if (active) setSpatialData(res); })
+      .catch(() => { if (active) setSpatialData(null); });
+    return () => { active = false; };
+  }, [spatialModel]);
+
+  const sampledCount = history.filter(h => h.status === 'SAMPLED').length;
+  const deficientCount = history.filter(h => h.overall_soil_status && h.overall_soil_status !== 'SUFFICIENT').length;
+
+  return (
+    <div className="space-y-6 pb-12">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h2 className="text-2xl font-black flex items-center gap-2">
+            <FlaskConical className="text-sky-400" /> Soil Intelligence & Diagnosis
+          </h2>
+          <p className="text-sm text-slate-400 mt-1">
+            Per-checkpoint measured vs. mulberry targets, nutrient deficiency audit, ML spatial predictions, and diagnosis history.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => setMode('SIMULATED')}
+            className={`px-3 py-2 rounded-lg border text-xs font-semibold ${mode === 'SIMULATED' ? 'border-emerald-500 text-emerald-300 bg-emerald-500/10' : 'border-slate-700 text-slate-300'}`}
+          >
+            Simulated
+          </button>
+          <button
+            onClick={() => setMode('LIVE')}
+            className={`px-3 py-2 rounded-lg border text-xs font-semibold ${mode === 'LIVE' ? 'border-emerald-500 text-emerald-300 bg-emerald-500/10' : 'border-slate-700 text-slate-300'}`}
+          >
+            Live GPS Reports
+          </button>
+          <a
+            href={`${API}/api/field/report.csv?mission_id=${encodeURIComponent(missionId)}&mode=${mode}`}
+            className="flex items-center gap-1.5 rounded-lg border border-sky-700 px-3 py-2 text-xs font-semibold text-sky-300 hover:bg-sky-900/40"
+          >
+            <Download size={14} /> Export CSV Report
+          </a>
+          <button
+            title="Refresh"
+            onClick={() => void loadHistory()}
+            className="rounded-lg border border-slate-700 p-2 text-slate-300 hover:bg-slate-800"
+          >
+            <RefreshCw size={16} />
+          </button>
+        </div>
+      </div>
+
+      {/* Mission & Checkpoint Selector Bar */}
+      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex flex-wrap items-center gap-4">
+        <label className="text-xs text-slate-300 flex items-center gap-2">
+          Mission
+          <select
+            value={missionId}
+            onChange={e => { setMissionId(e.target.value); setSelectedCheckpointId(''); }}
+            className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
+          >
+            {!missions.some(m => m.mission_id === missionId) && <option value={missionId}>{missionId}</option>}
+            {missions.map(m => (
+              <option key={m.mission_id} value={m.mission_id}>{m.mission_name || m.mission_id}</option>
+            ))}
+          </select>
+        </label>
+
+        <label className="text-xs text-slate-300 flex items-center gap-2">
+          Checkpoint
+          <select
+            value={selectedCheckpointId}
+            onChange={e => setSelectedCheckpointId(e.target.value)}
+            className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 min-w-[210px]"
+          >
+            {history.length === 0 && <option value="">No checkpoints recorded</option>}
+            {history.map(cp => (
+              <option key={cp.checkpoint_id} value={cp.checkpoint_id}>
+                {cp.checkpoint_id} — {cp.status} {cp.sample_id ? `(${cp.sample_id})` : ''}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <div className="ml-auto flex flex-wrap gap-2 text-xs">
+          <span className="px-2.5 py-1 rounded bg-slate-800 text-slate-200">{sampledCount}/{history.length} sampled</span>
+          <span className="px-2.5 py-1 rounded bg-amber-500/10 border border-amber-500/30 text-amber-300">{deficientCount} deficient</span>
+        </div>
+      </div>
+
+      {error && (
+        <div className="text-sm border border-rose-500/40 bg-rose-500/10 text-rose-300 rounded-xl p-3 flex items-center gap-2">
+          <AlertTriangle size={18} /> {error}
+        </div>
+      )}
+
+      {loading && history.length === 0 && (
+        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-8 text-center text-sm text-slate-400">
+          Loading Soil Intelligence telemetry...
+        </div>
+      )}
+
+      {!loading && history.length === 0 && (
+        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-8 text-center text-sm text-slate-400">
+          No checkpoints or soil observations found for mission <span className="font-mono text-slate-200">{missionId}</span> in {mode} mode.
+        </div>
+      )}
+
+      {selected && !selected.sample_id && (
+        <div className="bg-slate-900 border border-amber-500/30 rounded-2xl p-5 text-sm text-amber-300">
+          Checkpoint <span className="font-bold">{selected.checkpoint_id}</span> is currently <span className="font-mono">PENDING</span>. No mock soil measurements will be substituted.
+        </div>
+      )}
+
+      {diagnosis && selected?.sample_id === diagnosis.sample_id && (
+        <div className="grid grid-cols-1 xl:grid-cols-3 gap-5">
+          {/* Measured vs Target Table */}
+          <section className="xl:col-span-2 bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="font-bold text-lg">Measured vs. Mulberry Targets — {selected.checkpoint_id}</h3>
+              <div className="flex flex-wrap gap-2 text-xs">
+                <span className="px-2 py-1 rounded bg-slate-800 font-mono">{diagnosis.sample_id}</span>
+                <span className="px-2 py-1 rounded bg-sky-500/10 border border-sky-500/30 text-sky-300">{diagnosis.source}</span>
+                {diagnosis.timestamp && (
+                  <span className="px-2 py-1 rounded bg-slate-800 text-slate-300">{new Date(diagnosis.timestamp).toLocaleString()}</span>
+                )}
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm text-left">
+                <thead className="text-slate-400 border-b border-slate-700 text-xs uppercase">
+                  <tr>
+                    <th className="py-2.5">Parameter</th>
+                    <th>Measured</th>
+                    <th>Configured Target</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {METRIC_ROWS.map(row => {
+                    const val = diagnosis.measured[row.key];
+                    let badge = 'RECORDED';
+                    if (val == null) badge = 'NOT MEASURED';
+                    else if (row.key === 'ph') badge = diagnosis.analysis.ph_status;
+                    else if (row.key === 'ec') badge = diagnosis.analysis.ec_status;
+                    else if (row.key === 'nitrogen') badge = diagnosis.analysis.n_deficiency > 0 ? `DEFICIT (${diagnosis.analysis.n_deficiency.toFixed(1)})` : 'SUFFICIENT';
+                    else if (row.key === 'phosphorus') badge = diagnosis.analysis.p_deficiency > 0 ? `DEFICIT (${diagnosis.analysis.p_deficiency.toFixed(1)})` : 'SUFFICIENT';
+                    else if (row.key === 'potassium') badge = diagnosis.analysis.k_deficiency > 0 ? `DEFICIT (${diagnosis.analysis.k_deficiency.toFixed(1)})` : 'SUFFICIENT';
+                    return (
+                      <tr key={row.key} className="border-b border-slate-800/80">
+                        <td className="py-2.5 font-medium text-slate-200">{row.label}</td>
+                        <td className="font-mono text-slate-100">{val == null ? 'Not measured' : `${fmt(val)} ${row.unit}`}</td>
+                        <td className="text-slate-400">{row.target(diagnosis.targets)} {val != null && row.target(diagnosis.targets) !== 'No calibrated target' && row.target(diagnosis.targets) !== 'Lab validation required' ? row.unit : ''}</td>
+                        <td>
+                          <span className={`text-xs px-2 py-0.5 rounded font-semibold ${
+                            badge === 'NOT MEASURED' ? 'bg-slate-800 text-slate-400'
+                              : badge.includes('LOW') || badge.includes('HIGH') || badge.includes('DEFICIT')
+                                ? 'bg-amber-500/15 text-amber-300'
+                                : 'bg-emerald-500/15 text-emerald-300'
+                          }`}>
+                            {badge}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            {diagnosis.findings && diagnosis.findings.length > 0 && (
+              <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-3.5 space-y-1.5">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400">Diagnostic Findings</h4>
+                <ul className="text-xs text-slate-300 space-y-1 list-disc list-inside">
+                  {diagnosis.findings.map((f, i) => <li key={i}>{f}</li>)}
+                </ul>
+              </div>
+            )}
+          </section>
+
+          {/* Soil Health & Nutrient Deficiency Summary */}
+          <section className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
+            <h3 className="font-bold text-lg flex items-center gap-2">
+              <Sprout className="text-emerald-400" size={18} /> Soil Health & Amendments
+            </h3>
+            <div className="grid grid-cols-2 gap-3 text-xs">
+              <div className="bg-slate-950 border border-slate-800 rounded-xl p-3">
+                <p className="text-slate-400">Overall Status</p>
+                <p className="text-sm font-bold text-emerald-300 mt-1">{diagnosis.analysis.overall_soil_status}</p>
+              </div>
+              <div className="bg-slate-950 border border-slate-800 rounded-xl p-3">
+                <p className="text-slate-400">Soil Health Index</p>
+                <p className="text-sm font-bold text-sky-300 mt-1">
+                  {selected.soil_health_index != null ? `${selected.soil_health_index.toFixed(1)} / 100` : 'Not measured'}
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <p className="text-xs font-semibold text-slate-400 uppercase">Indicative Nutrient Estimates</p>
+              {diagnosis.recommendations.nutrients.map(n => (
+                <div key={n.name} className="flex justify-between items-center bg-slate-800/60 border border-slate-700/60 rounded-lg px-3 py-2 text-sm">
+                  <span className="text-slate-300">{n.name}</span>
+                  <span className="font-mono font-bold text-white">{fmt(n.amount_kg_ha, 1)} kg/ha*</span>
+                </div>
+              ))}
+              <p className="text-[11px] text-amber-300 leading-relaxed">{diagnosis.recommendations.warning}</p>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {/* Spatial ML Soil Map & Pest Guidance */}
+      <div className="grid grid-cols-1 xl:grid-cols-3 gap-5">
+        <section className="xl:col-span-2 bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h3 className="font-bold text-lg flex items-center gap-2">
+              <MapPin className="text-emerald-400" size={18} /> Spatial Soil Maps & ML Predictions
+            </h3>
+            <div className="flex flex-wrap gap-2 text-xs">
+              {(['EfficientNet', 'RandomForest', 'IDW'] as const).map(m => (
+                <button
+                  key={m}
+                  onClick={() => setSpatialModel(m)}
+                  className={`px-2.5 py-1 rounded-lg border font-mono ${spatialModel === m ? 'border-emerald-500 bg-emerald-500/15 text-emerald-300' : 'border-slate-700 text-slate-400'}`}
+                >
+                  {m}
+                </button>
+              ))}
+              <select
+                value={spatialParam}
+                onChange={e => setSpatialParam(e.target.value as typeof spatialParam)}
+                className="bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-slate-200"
+              >
+                <option value="predicted_n_deficiency">N Deficiency</option>
+                <option value="predicted_p_deficiency">P Deficiency</option>
+                <option value="predicted_k_deficiency">K Deficiency</option>
+                <option value="predicted_ph">Predicted pH</option>
+                <option value="predicted_ec">Predicted EC</option>
+              </select>
+            </div>
+          </div>
+          {spatialData ? (
+            <HeatmapCanvas
+              predictions={spatialData.predictions}
+              parameter={spatialParam}
+              modelType={spatialModel}
+            />
+          ) : (
+            <p className="text-sm text-slate-400">Spatial ML prediction grid unavailable.</p>
+          )}
+        </section>
+
+        <section className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
+          <h3 className="font-bold text-lg flex items-center gap-2">
+            <Bug className="text-amber-400" size={18} /> Pest Observation & Guidance
+          </h3>
+          <div className="bg-slate-950 border border-amber-500/30 rounded-xl p-3 text-xs space-y-1.5">
+            <p className="font-semibold text-amber-300 flex items-center gap-1.5">
+              <ShieldAlert size={14} /> No pesticide recommendation without verified diagnosis
+            </p>
+            <p className="text-slate-400">
+              {pestGuidance?.reason || 'Soil pH, EC and NPK cannot identify pests or prescribe safe pesticide rates.'}
+            </p>
+          </div>
+          <div className="space-y-2 max-h-60 overflow-y-auto">
+            {pestObs.length === 0 ? (
+              <p className="text-xs text-slate-400">No pest observations logged for mission {missionId}.</p>
+            ) : (
+              pestObs.map(obs => (
+                <div key={obs.id} className="bg-slate-800/60 border border-slate-700 rounded-lg p-3 text-xs space-y-1">
+                  <div className="flex justify-between">
+                    <span className="font-bold text-slate-200">{obs.checkpoint_id} · {obs.crop_stage}</span>
+                    <span className={obs.diagnosis_verified ? 'text-emerald-300' : 'text-amber-300'}>{obs.status}</span>
+                  </div>
+                  <p className="text-slate-300">{obs.symptoms}</p>
+                  {obs.agronomist_review && <p className="text-emerald-300">Review: {obs.agronomist_review}</p>}
+                </div>
+              ))
+            )}
+          </div>
+        </section>
+      </div>
+
+      {/* Checkpoint Diagnosis History Table */}
+      <section className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
+        <h3 className="font-bold text-lg flex items-center gap-2">
+          <History className="text-sky-400" size={18} /> Checkpoint Diagnosis History
+        </h3>
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs text-left">
+            <thead className="text-slate-400 border-b border-slate-700 uppercase">
+              <tr>
+                <th className="py-2">Checkpoint</th>
+                <th>Status</th>
+                <th>Sample ID</th>
+                <th>Source</th>
+                <th>pH</th>
+                <th>EC</th>
+                <th>N / P / K</th>
+                <th>Diagnosis</th>
+                <th>Timestamp</th>
+              </tr>
+            </thead>
+            <tbody>
+              {history.map(h => (
+                <tr
+                  key={h.checkpoint_id}
+                  onClick={() => setSelectedCheckpointId(h.checkpoint_id)}
+                  className={`border-b border-slate-800 cursor-pointer hover:bg-slate-800/50 ${
+                    h.checkpoint_id === selectedCheckpointId ? 'bg-emerald-500/10' : ''
+                  }`}
+                >
+                  <td className="py-2.5 font-bold text-slate-200">{h.checkpoint_id}</td>
+                  <td className={h.status === 'SAMPLED' ? 'text-emerald-300' : 'text-amber-300'}>{h.status}</td>
+                  <td className="font-mono text-slate-300">{h.sample_id || '—'}</td>
+                  <td className="text-slate-400">{h.source || '—'}</td>
+                  <td className="font-mono">{fmt(h.ph)}</td>
+                  <td className="font-mono">{fmt(h.ec)}</td>
+                  <td className="font-mono">{h.nitrogen != null ? `${Math.round(h.nitrogen)} / ${Math.round(h.phosphorus ?? 0)} / ${Math.round(h.potassium ?? 0)}` : '—'}</td>
+                  <td className="font-semibold">{h.overall_soil_status || '—'}</td>
+                  <td className="text-slate-400">{h.timestamp ? new Date(h.timestamp).toLocaleString() : '—'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  );
+}

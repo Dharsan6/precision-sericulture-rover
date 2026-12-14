@@ -19,10 +19,12 @@ class AgronomyEngine:
     
     Provides deterministic calculations for:
     - Elemental NPK Shortfalls (kg/ha)
-    - Commercial Fertilizer Dosages:
+    - Commercial Fertilizer Dosages (with elemental-to-oxide conversions):
         * Urea (46% N) = N_shortfall / 0.46
-        * Single Super Phosphate SSP (16% P2O5) = P_shortfall / 0.16
-        * Muriate of Potash MOP (60% K2O) = K_shortfall / 0.60
+        * Single Super Phosphate SSP (16% P2O5) = (P_shortfall * 2.291) / 0.16
+        * Muriate of Potash MOP (60% K2O) = (K_shortfall * 1.205) / 0.60
+    Note: ZTS-3002 Modbus sensors output raw NPK in mg/kg; converting mg/kg to kg/ha
+    requires site-specific bulk density and sampling depth calibration.
     - Soil Amendments:
         * Agricultural Lime (CaCO3) for acidic soil (pH < 6.5)
         * Gypsum (CaSO4.2H2O) for alkaline/saline soil (pH > 7.5 or EC > 1.0)
@@ -61,9 +63,10 @@ class AgronomyEngine:
         k_deficiency = max(self.targets["k"] - sample.potassium, 0.0)
 
         # 4. Commercial Fertilizer Quantities (kg/ha)
+        # Elemental P -> P2O5 factor = 2.291; Elemental K -> K2O factor = 1.205
         urea_req = round(n_deficiency / 0.46, 1) if n_deficiency > 0 else 0.0
-        ssp_req = round(p_deficiency / 0.16, 1) if p_deficiency > 0 else 0.0
-        mop_req = round(k_deficiency / 0.60, 1) if k_deficiency > 0 else 0.0
+        ssp_req = round((p_deficiency * 2.291) / 0.16, 1) if p_deficiency > 0 else 0.0
+        mop_req = round((k_deficiency * 1.205) / 0.60, 1) if k_deficiency > 0 else 0.0
         
         # FYM requirement based on organic carbon
         soc = getattr(sample, 'organic_carbon', 0.72)
