@@ -12,13 +12,15 @@ from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import Column, DateTime, Float, Integer, String
+from sqlalchemy import Column, DateTime, Float, Integer, String, Boolean, UniqueConstraint
 from sqlalchemy.orm import Session
 
 from backend.app.database.connection import Base, get_db
-from backend.app.database.models import SoilObservationModel, SOURCE_SYNTHETIC
+from backend.app.database.models import SoilObservationModel, MissionModel, SoilAnalysisModel, SOURCE_SYNTHETIC
 from backend.app.services.agronomy_service import agronomy_engine
-from backend.app.schemas.telemetry import SoilTelemetryBase
+from backend.app.schemas.telemetry import SoilTelemetryBase, SoilTelemetryCreate
+from backend.app.services.modbus_decoder import ZTS3002ModbusDecoder
+from sqlalchemy.exc import IntegrityError
 from backend.app.api.simulator_api import sim_instance
 
 router = APIRouter(prefix="/api/field", tags=["Field Intelligence"])
@@ -45,6 +47,162 @@ class FieldPositionInput(BaseModel):
     heading_deg: float = Field(default=0, ge=0, le=360)
     speed_mps: float = Field(default=0, ge=0)
     battery_soc: Optional[float] = Field(default=None, ge=0, le=100)
+
+
+
+
+class FieldCheckpointModel(Base):
+    __tablename__ = "field_checkpoints"
+    id = Column(Integer, primary_key=True)
+    mission_id = Column(String, nullable=False, index=True)
+    checkpoint_id = Column(String, nullable=False)
+    sequence = Column(Integer, nullable=False)
+    latitude = Column(Float, nullable=False)
+    longitude = Column(Float, nullable=False)
+    description = Column(String, nullable=False, default="Field checkpoint")
+    gps_accuracy_m = Column(Float, nullable=True)
+    origin = Column(String, nullable=False, default="USER")
+    validation_status = Column(String, nullable=False, default="UNVALIDATED")
+    __table_args__ = (UniqueConstraint("mission_id", "checkpoint_id", name="uq_field_checkpoint"),)
+
+
+class FieldSampleEvidence(Base):
+    """An authenticated submitted sample, distinct from unauthenticated SENSOR rows."""
+    __tablename__ = "field_sample_evidence"
+    id = Column(Integer, primary_key=True)
+    sample_id = Column(String, nullable=False, unique=True, index=True)
+    mission_id = Column(String, nullable=False, index=True)
+    checkpoint_id = Column(String, nullable=True)
+    gps_fix = Column(String, nullable=False)
+    received_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+class CheckpointInput(BaseModel):
+    mission_id: str = Field(min_length=1, max_length=100)
+    checkpoint_id: str = Field(min_length=1, max_length=80)
+    sequence: int = Field(ge=1, le=500)
+    latitude: float = Field(ge=-90, le=90)
+    longitude: float = Field(ge=-180, le=180)
+    description: str = Field(default="Field checkpoint", max_length=200)
+    gps_accuracy_m: Optional[float] = Field(default=None, ge=0, le=1000)
+
+
+class LiveMeasurementInput(SoilTelemetryCreate):
+    checkpoint_id: Optional[str] = None
+    gps_fix: Literal["2D_FIX", "3D_FIX", "RTK_FIX"]
+    gps_accuracy_m: float = Field(ge=0, le=50)
+
+
+def _authorize_rover_token(token: Optional[str]):
+    configured = os.getenv("TERRAX_ROVER_INGEST_TOKEN", "")
+    if not configured:
+        raise HTTPException(status_code=503, detail="Hardware ingest disabled: set TERRAX_ROVER_INGEST_TOKEN")
+    if not token or not secrets.compare_digest(token, configured):
+        raise HTTPException(status_code=401, detail="Invalid rover token")
+
+
+def _check_recent_timestamp(t: datetime) -> datetime:
+    if t.tzinfo is None:
+        t = t.replace(tzinfo=timezone.utc)
+    normalized = t.astimezone(timezone.utc)
+    if abs((datetime.now(timezone.utc) - normalized).total_seconds()) > 120:
+        raise HTTPException(status_code=422, detail="Measurement timestamp is stale or in the future")
+    return normalized.replace(tzinfo=None)
+
+
+@router.post("/checkpoints", status_code=201)
+def create_checkpoint(payload: CheckpointInput, x_rover_token: Optional[str] = Header(default=None),
+                      db: Session = Depends(get_db)):
+    _authorize_rover_token(x_rover_token)
+    if not db.query(MissionModel).filter(MissionModel.mission_id == payload.mission_id).first():
+        db.add(MissionModel(mission_id=payload.mission_id, status="ACTIVE"))
+        db.flush()
+    if db.query(FieldCheckpointModel).filter(
+        FieldCheckpointModel.mission_id == payload.mission_id,
+        FieldCheckpointModel.checkpoint_id == payload.checkpoint_id,
+    ).first():
+        raise HTTPException(status_code=409, detail="Checkpoint ID already exists in mission")
+    checkpoint = FieldCheckpointModel(
+        mission_id=payload.mission_id, checkpoint_id=payload.checkpoint_id,
+        sequence=payload.sequence, latitude=payload.latitude, longitude=payload.longitude,
+        description=payload.description, gps_accuracy_m=payload.gps_accuracy_m,
+    )
+    db.add(checkpoint)
+    db.commit()
+    return {"mission_id": checkpoint.mission_id, "checkpoint_id": checkpoint.checkpoint_id, "status": "CREATED"}
+
+
+@router.post("/measurements", status_code=201)
+def receive_hardware_measurement(payload: LiveMeasurementInput,
+                                 x_rover_token: Optional[str] = Header(default=None),
+                                 db: Session = Depends(get_db)):
+    """Accept authenticated sensor reports; hardware identity alone does not prove calibration."""
+    _authorize_rover_token(x_rover_token)
+    observed = _check_recent_timestamp(payload.timestamp)
+    valid, reason = ZTS3002ModbusDecoder.validate_reading(payload.model_dump())
+    if not valid:
+        raise HTTPException(status_code=422, detail=reason)
+    if payload.rover_state != "INTERROGATION":
+        raise HTTPException(status_code=422, detail="Sampling allowed only in INTERROGATION")
+    checkpoint = None
+    if payload.checkpoint_id:
+        checkpoint = db.query(FieldCheckpointModel).filter(
+            FieldCheckpointModel.mission_id == payload.mission_id,
+            FieldCheckpointModel.checkpoint_id == payload.checkpoint_id,
+        ).first()
+        if not checkpoint:
+            raise HTTPException(status_code=404, detail="Checkpoint not defined for mission")
+        if distance_m(payload.latitude, payload.longitude, checkpoint.latitude, checkpoint.longitude) > 20:
+            raise HTTPException(status_code=422, detail="Reported position is too far from checkpoint")
+    if db.query(SoilObservationModel).filter(SoilObservationModel.sample_id == payload.sample_id).first():
+        raise HTTPException(status_code=409, detail="Sample ID already exists")
+    if not db.query(MissionModel).filter(MissionModel.mission_id == payload.mission_id).first():
+        db.add(MissionModel(mission_id=payload.mission_id, status="ACTIVE"))
+        db.flush()
+    record = SoilObservationModel(
+        sample_id=payload.sample_id, mission_id=payload.mission_id,
+        timestamp=observed, latitude=payload.latitude, longitude=payload.longitude,
+        altitude=payload.altitude, ph=payload.ph, ec=payload.ec,
+        moisture=payload.moisture, temperature=payload.temperature,
+        nitrogen=payload.nitrogen, phosphorus=payload.phosphorus,
+        potassium=payload.potassium, organic_carbon=payload.organic_carbon,
+        soil_health_index=payload.soil_health_index,
+        rover_state=payload.rover_state, source="SENSOR",
+        is_valid=True, raw_modbus_hex=payload.raw_modbus_hex,
+    )
+    db.add(record)
+    db.add(FieldSampleEvidence(sample_id=payload.sample_id, mission_id=payload.mission_id,
+                               checkpoint_id=payload.checkpoint_id, gps_fix=payload.gps_fix))
+    outcome = agronomy_engine.evaluate_sample(payload)
+    db.add(SoilAnalysisModel(
+        sample_id=payload.sample_id, ph_status=outcome.ph_status, ec_status=outcome.ec_status,
+        n_deficiency=outcome.n_deficiency, p_deficiency=outcome.p_deficiency,
+        k_deficiency=outcome.k_deficiency, urea_requirement=outcome.urea_requirement,
+        ssp_requirement=outcome.ssp_requirement, mop_requirement=outcome.mop_requirement,
+        lime_gypsum_requirement=outcome.lime_gypsum_requirement,
+        fym_requirement=outcome.fym_requirement, bio_fertilizer_notes=outcome.bio_fertilizer_notes,
+        overall_soil_status=outcome.overall_soil_status,
+        sericulture_economic_impact=outcome.sericulture_economic_impact,
+    ))
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Sample already recorded")
+    return {"sample_id": payload.sample_id, "status": "RECORDED",
+            "source": "AUTHENTICATED_SENSOR_REPORT_UNVERIFIED",
+            "calibration": "NOT_VALIDATED"}
+
+
+@router.get("/pest-guidance")
+def pest_guidance():
+    return {
+        "status": "NO_RECOMMENDATION_WITHOUT_VERIFIED_DIAGNOSIS",
+        "pesticide_dose": None,
+        "reason": "Soil pH, EC and NPK cannot identify pest species, resistance, disease or label-approved application rates.",
+        "required": ["confirmed pest/crop diagnosis", "crop stage", "local pesticide registration",
+                     "label-reviewed dose and application interval", "qualified agronomic review"],
+    }
 
 
 def distance_m(a, b, c, d):
@@ -85,13 +243,21 @@ def field_overview(
     mode: Literal["SIMULATED", "LIVE"] = "SIMULATED",
     db: Session = Depends(get_db),
 ):
-    waypoints = sim_instance.waypoints if mission_id == sim_instance.mission_id else []
+    persisted = (db.query(FieldCheckpointModel)
+                 .filter(FieldCheckpointModel.mission_id == mission_id)
+                 .order_by(FieldCheckpointModel.sequence).all())
+    waypoints = ([{"id": cp.checkpoint_id, "desc": cp.description,
+                   "lat": cp.latitude, "lon": cp.longitude} for cp in persisted]
+                 if persisted else (sim_instance.waypoints if mission_id == sim_instance.mission_id and mode == "SIMULATED" else []))
     rows = (db.query(SoilObservationModel)
             .filter(SoilObservationModel.mission_id == mission_id)
             .order_by(SoilObservationModel.timestamp.desc()).limit(300).all())
     # Synthetic field generation is not an observation by the physical rover.
     rows = [r for r in rows if r.source != SOURCE_SYNTHETIC and (mode == "SIMULATED" or not r.sample_id.startswith("S_ROV_"))]
-    observations = [as_point(r) for r in reversed(rows)]
+    verified_ids = {e.sample_id for e in db.query(FieldSampleEvidence).filter(FieldSampleEvidence.mission_id == mission_id).all()}
+    def origin(row):
+        return "AUTHENTICATED_SENSOR_REPORT_UNVERIFIED" if row.sample_id in verified_ids else provenance(row)
+    observations = [{**as_point(r), "source": origin(r)} for r in reversed(rows)]
     checkpoints = []
     for wp in waypoints:
         matches = [r for r in rows if distance_m(r.latitude, r.longitude, wp["lat"], wp["lon"]) <= 20]
@@ -100,7 +266,7 @@ def field_overview(
             "id": wp["id"], "description": wp["desc"],
             "latitude": wp["lat"], "longitude": wp["lon"],
             "sample_id": match.sample_id if match else None,
-            "source": provenance(match) if match else None,
+            "source": origin(match) if match else None,
             "status": "SAMPLED" if match else "PENDING",
         })
 
@@ -173,10 +339,11 @@ def checkpoint_diagnosis(sample_id: str, db: Session = Depends(get_db)):
         rover_state=sample.rover_state or "INTERROGATION",
     )
     analysis = agronomy_engine.evaluate_sample(payload)
+    evidence = db.query(FieldSampleEvidence).filter(FieldSampleEvidence.sample_id == sample_id).first()
     return {
         "sample_id": sample_id, "mission_id": sample.mission_id,
         "timestamp": sample.timestamp.isoformat() if sample.timestamp else None,
-        "source": provenance(sample),
+        "source": "AUTHENTICATED_SENSOR_REPORT_UNVERIFIED" if evidence else provenance(sample),
         "measured": {
             "ph": sample.ph, "ec": sample.ec, "moisture": sample.moisture,
             "temperature": sample.temperature, "nitrogen": sample.nitrogen,
@@ -206,11 +373,7 @@ def receive_live_position(
     db: Session = Depends(get_db),
 ):
     """GPS ingestion adapter. Requires real external hardware to POST positions."""
-    configured = os.getenv("TERRAX_ROVER_INGEST_TOKEN", "")
-    if not configured:
-        raise HTTPException(status_code=503, detail="Hardware position ingestion not configured")
-    if not x_rover_token or not secrets.compare_digest(x_rover_token, configured):
-        raise HTTPException(status_code=401, detail="Invalid rover token")
+    _authorize_rover_token(x_rover_token)
     now = datetime.now(timezone.utc)
     timestamp = payload.timestamp or now
     if timestamp.tzinfo is None:
