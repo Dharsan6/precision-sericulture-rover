@@ -253,14 +253,20 @@ def field_overview(
             .filter(SoilObservationModel.mission_id == mission_id)
             .order_by(SoilObservationModel.timestamp.desc()).limit(300).all())
     # Synthetic field generation is not an observation by the physical rover.
-    rows = [r for r in rows if r.source != SOURCE_SYNTHETIC and (mode == "SIMULATED" or not r.sample_id.startswith("S_ROV_"))]
-    verified_ids = {e.sample_id for e in db.query(FieldSampleEvidence).filter(FieldSampleEvidence.mission_id == mission_id).all()}
+    verified_evidence = db.query(FieldSampleEvidence).filter(FieldSampleEvidence.mission_id == mission_id).all()
+    verified_ids = {e.sample_id for e in verified_evidence}
+    # LIVE never includes legacy unauthenticated observations or simulated readings.
+    # Authenticated ingestion is still not proof of physical calibration.
+    rows = [r for r in rows if (r.sample_id in verified_ids if mode == "LIVE"
+                                else r.source != SOURCE_SYNTHETIC and r.sample_id not in verified_ids)]
     def origin(row):
         return "AUTHENTICATED_SENSOR_REPORT_UNVERIFIED" if row.sample_id in verified_ids else provenance(row)
     observations = [{**as_point(r), "source": origin(r)} for r in reversed(rows)]
     checkpoints = []
     for wp in waypoints:
-        matches = [r for r in rows if distance_m(r.latitude, r.longitude, wp["lat"], wp["lon"]) <= 20]
+        explicit_ids = {e.sample_id for e in verified_evidence if e.checkpoint_id == wp["id"]}
+        matches = [r for r in rows if (r.sample_id in explicit_ids if mode == "LIVE"
+                   else distance_m(r.latitude, r.longitude, wp["lat"], wp["lon"]) <= 20)]
         match = max(matches, key=lambda r: r.timestamp or datetime.min) if matches else None
         checkpoints.append({
             "id": wp["id"], "description": wp["desc"],
