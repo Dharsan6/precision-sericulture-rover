@@ -132,16 +132,25 @@ function useLeaflet(
 export function FieldIntelligenceView() {
   const [mode, setMode] = useState<'SIMULATED' | 'LIVE'>('SIMULATED');
   const [missionId, setMissionId] = useState('M001');
+  const [missions, setMissions] = useState<{ mission_id: string; mission_name: string }[]>([]);
   const [overview, setOverview] = useState<FieldOverview | null>(null);
   const [selectedId, setSelectedId] = useState('');
   const [diagnosis, setDiagnosis] = useState<Diagnosis | null>(null);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState('');
+  const [completed, setCompleted] = useState(false);
   const [working, setWorking] = useState(false);
   const container = useRef<HTMLDivElement>(null);
   const busy = useRef(false);
   const selected = overview?.waypoints.find(w => w.id === selectedId);
   const leafletError = useLeaflet(container, overview, setSelectedId);
+
+  useEffect(() => {
+    fetch(API + '/api/missions')
+      .then(res => { if (!res.ok) throw new Error('Mission list unavailable'); return res.json(); })
+      .then(list => { if (Array.isArray(list)) setMissions(list); })
+      .catch(() => setMissions([]));
+  }, []);
 
   const refresh = useCallback(async () => {
     try {
@@ -186,12 +195,24 @@ export function FieldIntelligenceView() {
         const body = await r.json();
         if (body.rover_state === 'EMERGENCY_STOP') setRunning(false);
         await refresh();
+        // A simulator mission ends when all distinct waypoint samples are recorded.
+        // Never rely on the modulo waypoint index: it wraps after the final stop.
+        const check = await fetch(API + '/api/field/overview?mission_id=' +
+          encodeURIComponent(missionId) + '&mode=SIMULATED');
+        if (check.ok) {
+          const latest = await check.json() as FieldOverview;
+          if (latest.summary.checkpoints_total > 0 &&
+              latest.summary.checkpoints_completed >= latest.summary.checkpoints_total) {
+            setRunning(false);
+            setCompleted(true);
+          }
+        }
       } catch (e) {
         setRunning(false); setError(String(e));
       } finally { busy.current = false; }
     }, 1100);
     return () => clearInterval(timer);
-  }, [mode, running, refresh]);
+  }, [mode, running, refresh, missionId]);
 
   const action = async (path: string) => {
     setWorking(true);
@@ -211,18 +232,22 @@ export function FieldIntelligenceView() {
           <p className="text-sm text-slate-400 mt-1">Mission navigation, per-checkpoint soil diagnosis and research-only nutrient estimates.</p>
         </div>
         <div className="flex gap-2 items-center">
-          <button onClick={() => { setMode('SIMULATED'); setRunning(false); }} className={'px-3 py-2 rounded-lg border text-sm ' + (mode === 'SIMULATED' ? 'border-emerald-500 text-emerald-300 bg-emerald-500/10' : 'border-slate-700')}>Simulation</button>
-          <button onClick={() => { setMode('LIVE'); setRunning(false); }} className={'px-3 py-2 rounded-lg border text-sm ' + (mode === 'LIVE' ? 'border-emerald-500 text-emerald-300 bg-emerald-500/10' : 'border-slate-700')}>Live GPS reports</button>
+          <button onClick={() => { setMode('SIMULATED'); setRunning(false); setCompleted(false); }} className={'px-3 py-2 rounded-lg border text-sm ' + (mode === 'SIMULATED' ? 'border-emerald-500 text-emerald-300 bg-emerald-500/10' : 'border-slate-700')}>Simulation</button>
+          <button onClick={() => { setMode('LIVE'); setRunning(false); setCompleted(false); }} className={'px-3 py-2 rounded-lg border text-sm ' + (mode === 'LIVE' ? 'border-emerald-500 text-emerald-300 bg-emerald-500/10' : 'border-slate-700')}>Live GPS reports</button>
           <button title="Refresh" onClick={() => void refresh()} className="rounded-lg border border-slate-700 p-2"><RefreshCw size={18}/></button>
         </div>
       </div>
       <div className="flex flex-wrap items-center gap-3 text-xs">
-        <label className="text-slate-300">Mission ID <input value={missionId} onChange={e => setMissionId(e.target.value)} className="bg-slate-900 border border-slate-700 rounded px-2 py-1.5 w-32 ml-2" /></label>
+        <label className="text-slate-300">Mission <select value={missionId} onChange={e => { setMissionId(e.target.value); setSelectedId(''); setCompleted(false); setRunning(false); }} className="bg-slate-900 border border-slate-700 rounded px-2 py-1.5 ml-2 max-w-[230px]">
+          {!missions.some(m => m.mission_id === missionId) && <option value={missionId}>{missionId} (demo)</option>}
+          {missions.map(m => <option key={m.mission_id} value={m.mission_id}>{m.mission_name || m.mission_id}</option>)}
+        </select></label>
         <span className="px-2 py-1 bg-slate-800 rounded">Mode: {mode}</span>
         <span className="px-2 py-1 bg-slate-800 rounded">Connection: {overview?.connection || 'UNKNOWN'}</span>
         <span className="px-2 py-1 bg-slate-800 rounded">{overview?.summary.checkpoints_completed || 0}/{overview?.summary.checkpoints_total || 0} checkpoints</span>
         <span className="px-2 py-1 bg-slate-800 rounded">{overview?.summary.sample_count || 0} recorded samples</span>
       </div>
+      {completed && <div className="text-sm border border-emerald-500/40 bg-emerald-500/10 text-emerald-300 rounded-xl p-3">All recorded checkpoints completed. The simulation is paused. Use Reset to restart the state machine; existing database samples remain preserved.</div>}
       {error && <div className="text-sm border border-rose-500/40 bg-rose-500/10 text-rose-300 rounded-xl p-3 flex gap-2"><AlertTriangle size={18}/>{error}</div>}
       {mode === 'LIVE' && <div className="text-xs bg-sky-900/30 border border-sky-700/40 text-sky-200 rounded-lg p-3">Live mode displays authenticated position reports only. It cannot make the ESP32's placeholder GPS or sensor readings real. Integrate a genuine GNSS/Modbus publisher to enable physical tracking.</div>}
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-5">
@@ -235,8 +260,8 @@ export function FieldIntelligenceView() {
           {leafletError && <p className="p-3 text-amber-300 text-xs">{leafletError}</p>}
           <div className="p-4 flex flex-wrap items-center gap-2">
             {mode === 'SIMULATED' && <>
-              <button onClick={() => setRunning(!running)} className="flex gap-2 items-center px-4 py-2 rounded-lg bg-emerald-600 text-slate-950 font-bold text-sm">{running ? <CircleStop size={16}/> : <Play size={16}/>} {running ? 'Pause simulation' : 'Auto-run simulation'}</button>
-              <button disabled={working} onClick={() => { setRunning(false); void action('/api/simulator/reset'); }} className="px-3 py-2 rounded-lg bg-slate-700 text-sm">Reset</button>
+              <button onClick={() => { setCompleted(false); setRunning(!running); }} className="flex gap-2 items-center px-4 py-2 rounded-lg bg-emerald-600 text-slate-950 font-bold text-sm">{running ? <CircleStop size={16}/> : <Play size={16}/>} {running ? 'Pause simulation' : 'Auto-run simulation'}</button>
+              <button disabled={working} onClick={() => { setRunning(false); setCompleted(false); void action('/api/simulator/reset'); }} className="px-3 py-2 rounded-lg bg-slate-700 text-sm">Reset</button>
               <button disabled={working} onClick={() => { setRunning(false); void action('/api/simulator/estop'); }} className="px-3 py-2 rounded-lg bg-rose-700 text-sm">Emergency stop</button>
             </>}
             <span className="text-xs text-slate-400">Map tiles © OpenStreetMap contributors</span>
