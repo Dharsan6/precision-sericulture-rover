@@ -194,6 +194,69 @@ def receive_hardware_measurement(payload: LiveMeasurementInput,
             "calibration": "NOT_VALIDATED"}
 
 
+
+class PestObservationModel(Base):
+    __tablename__ = "field_pest_observations"
+    id = Column(Integer, primary_key=True)
+    mission_id = Column(String, nullable=False, index=True)
+    checkpoint_id = Column(String, nullable=False)
+    observed_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    crop_stage = Column(String, nullable=False)
+    symptoms = Column(String, nullable=False)
+    suspected_pest = Column(String, nullable=True)
+    diagnosis_verified = Column(Boolean, nullable=False, default=False)
+    agronomist_review = Column(String, nullable=True)
+
+
+class PestObservationInput(BaseModel):
+    mission_id: str = Field(min_length=1, max_length=100)
+    checkpoint_id: str = Field(min_length=1, max_length=80)
+    crop_stage: str = Field(min_length=1, max_length=100)
+    symptoms: str = Field(min_length=1, max_length=1200)
+    suspected_pest: Optional[str] = Field(default=None, max_length=200)
+
+
+@router.post("/pest-observations", status_code=201)
+def add_pest_observation(payload: PestObservationInput,
+                         x_rover_token: Optional[str] = Header(default=None),
+                         db: Session = Depends(get_db)):
+    _authorize_rover_token(x_rover_token)
+    checkpoint = db.query(FieldCheckpointModel).filter(
+        FieldCheckpointModel.mission_id == payload.mission_id,
+        FieldCheckpointModel.checkpoint_id == payload.checkpoint_id,
+    ).first()
+    if not checkpoint:
+        raise HTTPException(status_code=404, detail="Unknown checkpoint")
+    item = PestObservationModel(
+        mission_id=payload.mission_id, checkpoint_id=payload.checkpoint_id,
+        crop_stage=payload.crop_stage, symptoms=payload.symptoms,
+        suspected_pest=payload.suspected_pest,
+        diagnosis_verified=False,
+    )
+    db.add(item)
+    db.commit()
+    db.refresh(item)
+    return {"id": item.id, "status": "AWAITING_EXPERT_DIAGNOSIS",
+            "pesticide_dose": None}
+
+
+@router.get("/pest-observations")
+def list_pest_observations(mission_id: str = Query(min_length=1, max_length=100),
+                           db: Session = Depends(get_db)):
+    entries = (db.query(PestObservationModel)
+               .filter(PestObservationModel.mission_id == mission_id)
+               .order_by(PestObservationModel.observed_at.desc()).limit(200).all())
+    return [
+        {"id": p.id, "checkpoint_id": p.checkpoint_id,
+         "crop_stage": p.crop_stage, "symptoms": p.symptoms,
+         "suspected_pest": p.suspected_pest,
+         "diagnosis_verified": p.diagnosis_verified,
+         "pesticide_dose": None,
+         "status": "AWAITING_EXPERT_DIAGNOSIS" if not p.diagnosis_verified else "EXPERT_REVIEWED"}
+        for p in entries
+    ]
+
+
 @router.get("/pest-guidance")
 def pest_guidance():
     return {
