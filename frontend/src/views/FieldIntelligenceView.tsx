@@ -276,6 +276,7 @@ export function FieldIntelligenceView() {
       </div>
       {completed && <div className="text-sm border border-emerald-500/40 bg-emerald-500/10 text-emerald-300 rounded-xl p-3">All recorded checkpoints completed. The simulation is paused. Use Reset to restart the state machine; existing database samples remain preserved.</div>}
       {error && <div className="text-sm border border-rose-500/40 bg-rose-500/10 text-rose-300 rounded-xl p-3 flex gap-2"><AlertTriangle size={18}/>{error}</div>}
+      {mode === 'SIMULATED' && missionId !== 'M001' && <p className="text-xs text-amber-300">Automated simulator controls are currently linked to the M001 demonstration mission only. Other missions display their recorded checkpoints and live data, without fake simulator movement.</p>}
       {mode === 'LIVE' && <div className="text-xs bg-sky-900/30 border border-sky-700/40 text-sky-200 rounded-lg p-3">Live mode displays authenticated position reports only. It cannot make the ESP32's placeholder GPS or sensor readings real. Integrate a genuine GNSS/Modbus publisher to enable physical tracking.</div>}
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-5">
         <section className="xl:col-span-2 bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
@@ -287,8 +288,8 @@ export function FieldIntelligenceView() {
           {leafletError && <p className="p-3 text-amber-300 text-xs">{leafletError}</p>}
           <div className="p-4 flex flex-wrap items-center gap-2">
             {mode === 'SIMULATED' && <>
-              <button onClick={() => { if (!running) runBaseline.current = new Map(overview?.waypoints.map(w => [w.id, w.sample_id]) || []); setCompleted(false); setRunning(!running); }} className="flex gap-2 items-center px-4 py-2 rounded-lg bg-emerald-600 text-slate-950 font-bold text-sm">{running ? <CircleStop size={16}/> : <Play size={16}/>} {running ? 'Pause simulation' : 'Auto-run simulation'}</button>
-              <button disabled={working || running} onClick={() => void runFullMission()} className="px-3 py-2 rounded-lg bg-sky-700 text-white font-semibold text-sm disabled:opacity-50">Run full 8-point mission</button>
+              <button disabled={working || missionId !== 'M001'} onClick={() => { if (!running) runBaseline.current = new Map(overview?.waypoints.map(w => [w.id, w.sample_id]) || []); setCompleted(false); setRunning(!running); }} className="flex gap-2 items-center px-4 py-2 rounded-lg bg-emerald-600 text-slate-950 font-bold text-sm">{running ? <CircleStop size={16}/> : <Play size={16}/>} {running ? 'Pause simulation' : 'Auto-run simulation'}</button>
+              <button disabled={working || running || missionId !== 'M001'} onClick={() => void runFullMission()} className="px-3 py-2 rounded-lg bg-sky-700 text-white font-semibold text-sm disabled:opacity-50">Run full 8-point mission</button>
               <button disabled={working} onClick={() => { setRunning(false); setCompleted(false); void action('/api/simulator/reset'); }} className="px-3 py-2 rounded-lg bg-slate-700 text-sm">Reset</button>
               <button disabled={working} onClick={() => { setRunning(false); void action('/api/simulator/estop'); }} className="px-3 py-2 rounded-lg bg-rose-700 text-sm">Emergency stop</button>
             </>}
