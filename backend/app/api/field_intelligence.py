@@ -90,7 +90,7 @@ def field_overview(
             .filter(SoilObservationModel.mission_id == mission_id)
             .order_by(SoilObservationModel.timestamp.desc()).limit(300).all())
     # Synthetic field generation is not an observation by the physical rover.
-    rows = [r for r in rows if r.source != SOURCE_SYNTHETIC]
+    rows = [r for r in rows if r.source != SOURCE_SYNTHETIC and (mode == "SIMULATED" or not r.sample_id.startswith("S_ROV_"))]
     observations = [as_point(r) for r in reversed(rows)]
     checkpoints = []
     for wp in waypoints:
